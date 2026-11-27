@@ -56,7 +56,7 @@ jobs:
             fi
           fi
           # Process oldest first, with a bounded matrix; failures remain eligible next time.
-          tags=$(jq -cn --argjson candidates "$candidates" --argjson own "$own" '[$candidates[] | select(.tag as $tag | [$own[].tag_name] | index($tag) | not)] | sort_by(.published_at) | .[:20]')
+          tags=$(jq -cn --argjson candidates "$candidates" --argjson own "$own" '[$candidates[] | select(.tag as $tag | [$own[].tag_name] | index($tag) | not)] | sort_by(.published_at) | .[:1]')
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
           if [[ "$tags" == '[]' ]]; then echo 'build=false' >> "$GITHUB_OUTPUT"; else echo 'build=true' >> "$GITHUB_OUTPUT"; fi
 
@@ -112,7 +112,7 @@ jobs:
         run: |
           $source = (Resolve-Path llama.cpp/build/bin/Release).Path
           $out = Join-Path $env:RUNNER_TEMP 'installer-output'
-          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out "-DAPP_VERSION=$env:RELEASE_TAG" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-cpu-Setup.exe"
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=cpu" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-cpu-Setup.exe"
           if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
           $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
@@ -125,15 +125,161 @@ jobs:
           name: llama-${{ matrix.release.tag }}-win-x64-cpu
           path: installer/dist/*
           if-no-files-found: error
-      - name: Publish GitHub Release
+  gpu:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+        backend: [vulkan, cuda, rocm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: installer
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ matrix.release.tag }}
+          path: llama.cpp
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: Himeyama/hsis
+          ref: v0.11.2
+          path: hsis
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - name: Install Vulkan SDK
+        if: matrix.backend == 'vulkan'
+        shell: pwsh
+        run: |
+          $version = '1.4.357.0'
+          curl.exe --fail --location --output "$env:RUNNER_TEMP/vulkan.exe" "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan download failed' }
+          & "$env:RUNNER_TEMP/vulkan.exe" --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan installation failed' }
+          "VULKAN_SDK=C:\VulkanSDK\$version" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$version\Bin" >> $env:GITHUB_PATH
+      - name: Install CUDA Toolkit
+        if: matrix.backend == 'cuda'
+        uses: ./llama.cpp/.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '12.4'
+          cuda_arch: x64
+      - name: Install ROCm
+        if: matrix.backend == 'rocm'
+        uses: ./llama.cpp/.github/actions/windows-setup-rocm
+        with:
+          version: '10.0.0'
+      - name: Set up ROCm environment
+        if: matrix.backend == 'rocm'
+        shell: pwsh
+        run: |
+          & C:\TheRock\build\.venv\Scripts\Activate.ps1
+          rocm-sdk init
+          if ($LASTEXITCODE -ne 0) { throw 'rocm-sdk init failed' }
+          $root = (rocm-sdk path --root).Trim()
+          $bin = (rocm-sdk path --bin).Trim()
+          if (!$root -or !$bin) { throw 'ROCm SDK paths missing' }
+          "HIP_PATH=$root" >> $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$root" >> $env:GITHUB_ENV
+          "HIP_DEVICE_LIB_PATH=$root\lib\llvm\amdgcn\bitcode" >> $env:GITHUB_ENV
+          'HIP_PLATFORM=amd' >> $env:GITHUB_ENV
+          "LLVM_PATH=$root\lib\llvm" >> $env:GITHUB_ENV
+          $bin >> $env:GITHUB_PATH
+          'C:\TheRock\build\.venv\Scripts' >> $env:GITHUB_PATH
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build llama.cpp GPU variant
         shell: pwsh
         env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
+          if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-A', 'x64', '-DGGML_VULKAN=ON') }
+          if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-A', 'x64', '-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
+          if ($env:BACKEND -eq 'rocm') {
+            $cmakeArgs += @('-G', 'Ninja Multi-Config', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", '-DAMDGPU_TARGETS=gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201')
+          }
+          & cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+          cmake --build llama.cpp/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
+          $dir = 'llama.cpp/build/bin/Release'
+          if (!(Test-Path "$dir/llama-cli.exe")) { throw 'llama-cli.exe was not built' }
+          Copy-Item llama.cpp/LICENSE "$dir/LICENSE"
+          if ($env:BACKEND -eq 'cuda') {
+            foreach ($pattern in @('cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll')) {
+              $dlls = @(Get-ChildItem "$env:CUDA_PATH/bin" -Filter $pattern -File)
+              if (!$dlls) { throw "CUDA runtime not found: $pattern" }
+              $dlls | Copy-Item -Destination $dir -Force
+            }
+          }
+          if ($env:BACKEND -eq 'rocm') {
+            $bin = (rocm-sdk path --bin).Trim()
+            foreach ($dll in @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll')) {
+              Copy-Item "$bin/$dll" $dir -Force -ErrorAction Stop
+            }
+          }
+      - name: Build HSIS CLI
+        shell: pwsh
+        run: |
+          dotnet publish hsis/src/Hsis.Cli/Hsis.Cli.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/hsis-cli"
+          if ($LASTEXITCODE -ne 0) { throw 'HSIS CLI build failed' }
+          Copy-Item hsis/src/Hsis.App/Hsis.ico "$env:RUNNER_TEMP/hsis-cli/Template/src/Hsis.App/Hsis.ico"
+      - name: Build installer and checksum
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ matrix.release.tag }}
+          BACKEND: ${{ matrix.backend }}
+          HSIS_7ZIP_PATH: C:\Program Files\7-Zip\7z.exe
+        run: |
+          $source = (Resolve-Path llama.cpp/build/bin/Release).Path
+          $out = Join-Path $env:RUNNER_TEMP 'installer-output'
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=$env:BACKEND" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-$env:BACKEND-Setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
+          $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
+          if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
+          New-Item -ItemType Directory -Path installer/dist -Force | Out-Null
+          Copy-Item $files[0].FullName installer/dist/
+          $hash = (Get-FileHash $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($files[0].Name)" | Set-Content "installer/dist/$($files[0].Name).sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-${{ matrix.release.tag }}-win-x64-${{ matrix.backend }}
+          path: installer/dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [resolve, build, gpu]
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: llama-${{ matrix.release.tag }}-win-x64-*
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        shell: bash
+        env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ matrix.release.tag }}
           IS_PRERELEASE: ${{ matrix.release.prerelease }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          $flags = @()
-          if ($env:IS_PRERELEASE -eq 'true') { $flags += '--prerelease' }
-          gh release create "$env:RELEASE_TAG" installer/dist/* --target "$env:GITHUB_SHA" --title "llama.cpp $env:RELEASE_TAG (Windows x64 CPU)" --notes "Windows x64 CPU installer built from [llama.cpp $env:RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$env:RELEASE_TAG) with HSIS v0.11.2." @flags
-          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
+          set -euo pipefail
+          for backend in cpu cuda vulkan rocm; do
+            file="dist/llama-$RELEASE_TAG-win-x64-$backend-Setup.exe"
+            test -f "$file" && test -f "$file.sha256"
+          done
+          flags=()
+          if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --title "llama.cpp $RELEASE_TAG (Windows x64)" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
