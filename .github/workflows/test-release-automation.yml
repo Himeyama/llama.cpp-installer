@@ -1,0 +1,22 @@
+name: Test release automation
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/test-release-automation.yml
+      - tests/**
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release selection and publication gate
+        run: python3 -m unittest discover -s tests -v
