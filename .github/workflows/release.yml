@@ -201,7 +201,7 @@ jobs:
         run: |
           $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
           if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-A', 'x64', '-DGGML_VULKAN=ON') }
-          if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-A', 'x64', '-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
+          if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-G', 'Ninja Multi-Config', '-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
           if ($env:BACKEND -eq 'rocm') {
             $cmakeArgs += @('-G', 'Ninja Multi-Config', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", '-DAMDGPU_TARGETS=gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201')
           }
