@@ -10,6 +10,6 @@ llama.cpp の Windows x64 CPU・CUDA 12.4・Vulkan・ROCm 10.0 版をソース�
 
 ## インストール
 
-Windows 11 x64 向けです。CPU 版のほか、対応する GPU とドライバーに合わせて CUDA、Vulkan、ROCm を選択できます。CUDA は対応する NVIDIA ドライバー、Vulkan は Vulkan 対応ドライバーが必要です。ROCm は対応 AMD GPU と ROCm 10.0 の実行環境が必要で、rocBLAS / hipBLASLt のライブラリやカーネルを PATH から利用できるようにしてください。ハードウェアの対応状況は [本家のビルド手順](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) を参照してください。
+Windows 11 x64 向けです。Microsoft Visual C++ 再頒布可能パッケージ（x64）が必要です。CPU 版のほか、対応する GPU とドライバーに合わせて CUDA、Vulkan、ROCm を選択できます。CUDA は対応する NVIDIA ドライバー、Vulkan は Vulkan 対応ドライバーが必要です。ROCm は対応 AMD GPU と ROCm 10.0 の実行環境が必要で、rocBLAS / hipBLASLt のライブラリやカーネルを PATH から利用できるようにしてください。ハードウェアの対応状況は [本家のビルド手順](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) を参照してください。
 
 ユーザー単位で既定の `%LOCALAPPDATA%\Programs\llama.cpp-<種類>\app` に配置し、Windows のアプリ一覧から削除できます。種類ごとに別のフォルダーにインストールされます。コマンドはそのフォルダーから実行してください。PATH は変更しません。モデルなどのユーザーデータは `app` フォルダーの外に保存してください。アンインストール時に `app` 内は削除されます。

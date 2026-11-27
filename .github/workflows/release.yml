@@ -92,12 +92,21 @@ jobs:
       - name: Build llama.cpp (Windows x64 CPU)
         shell: pwsh
         run: |
-          cmake -S llama.cpp -B llama.cpp/build -A x64 -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
+          cmake -S llama.cpp -B llama.cpp/build -A x64 -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
           cmake --build llama.cpp/build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
           if (!(Test-Path llama.cpp/build/bin/Release/llama-cli.exe)) { throw 'llama-cli.exe was not built' }
           Copy-Item llama.cpp/LICENSE llama.cpp/build/bin/Release/LICENSE
+          # Do not let SDK directories on the runner's PATH hide missing runtime DLLs.
+          $savedPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+            & llama.cpp/build/bin/Release/llama-cli.exe --version
+            if ($LASTEXITCODE -ne 0) { throw 'CPU binary failed its startup check' }
+          } finally {
+            $env:PATH = $savedPath
+          }
       - name: Save CPU binaries for ROCm package
         uses: actions/upload-artifact@v4
         with:
@@ -224,7 +233,7 @@ jobs:
         env:
           BACKEND: ${{ matrix.backend }}
         run: |
-          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
           if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-A', 'x64', '-DGGML_VULKAN=ON') }
           if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-G', 'Ninja Multi-Config', '-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
           if ($env:BACKEND -eq 'rocm') {
