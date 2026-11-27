@@ -24,6 +24,11 @@ jobs:
       tags: ${{ steps.release.outputs.tags }}
       build: ${{ steps.release.outputs.build }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test release safety gate
+        run: python tests/test_release_gate.py
       - name: Resolve upstream release
         id: release
         env:
