@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test release safety gate
-        run: python tests/test_release_gate.py
+        run: python -m unittest discover -s tests -v
       - name: Resolve upstream release
         id: release
         env:
