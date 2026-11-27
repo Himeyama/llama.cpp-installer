@@ -181,6 +181,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Vulkan installation failed' }
           "VULKAN_SDK=C:\VulkanSDK\$version" >> $env:GITHUB_ENV
           "C:\VulkanSDK\$version\Bin" >> $env:GITHUB_PATH
+      - name: Fix CUDA archive extraction
+        if: matrix.backend == 'cuda'
+        shell: pwsh
+        run: ./installer/scripts/patch-cuda-setup.ps1 -ActionPath ./llama.cpp/.github/actions/windows-setup-cuda/action.yml
       - name: Install CUDA Toolkit
         if: matrix.backend == 'cuda'
         uses: ./llama.cpp/.github/actions/windows-setup-cuda
