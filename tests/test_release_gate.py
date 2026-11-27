@@ -1,6 +1,7 @@
 """Exercise the actual release shell with a fake GitHub CLI and temporary files."""
 
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,7 +45,7 @@ def bash_path():
 
 
 class ReleaseGateTests(unittest.TestCase):
-    def invoke_release(self, missing=None, prerelease=False):
+    def invoke_release(self, missing=None, prerelease=False, resume=False, draft=None):
         with tempfile.TemporaryDirectory(prefix="llama-release-gate-") as temp:
             root = Path(temp)
             dist = root / "dist"
@@ -54,10 +55,20 @@ class ReleaseGateTests(unittest.TestCase):
                     (dist / name).write_bytes(b"fixture")
             env = os.environ.copy()
             env.update(RELEASE_TAG=TAG, IS_PRERELEASE=str(prerelease).lower(),
+                       RESUME_DRAFT=str(resume).lower(), TEST_DRAFT=json.dumps(draft),
                        GITHUB_SHA="abc123", GH_REPO="example/repo")
-            fake_gh = 'gh() { printf "%s\\n" "$@" > release-args; }\n'
+            fake_gh = r'''
+if [[ -n "${LLAMA_TEST_JQ_DIR:-}" ]]; then
+  export PATH="$(cygpath -u "$LLAMA_TEST_JQ_DIR"):$PATH"
+fi
+gh() {
+  if [[ "$1" == api ]]; then printf '%s\n' "$TEST_DRAFT"; return 0; fi
+  printf "%s\n" "$@" >> release-args
+}
+'''
+            (root / "release.sh").write_text(fake_gh + "\n" + release_script(), encoding="utf-8")
             completed = subprocess.run(
-                [bash_path(), "-c", fake_gh + release_script()],
+                [bash_path(), "release.sh"],
                 cwd=root, env=env, capture_output=True, text=True, check=False,
             )
             args_file = root / "release-args"
@@ -79,6 +90,21 @@ class ReleaseGateTests(unittest.TestCase):
                 self.assertEqual(args[:3], ["release", "create", TAG])
                 self.assertTrue(all("dist/" + name in args for name in FILES))
                 self.assertEqual("--prerelease" in args, prerelease)
+
+    def test_resumes_only_a_managed_draft(self):
+        draft = {"draft": True, "author": {"login": "github-actions[bot]"},
+                 "name": f"llama.cpp {TAG} (Windows x64)",
+                 "body": f"CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp {TAG}](https://example.com)."}
+        result, args = self.invoke_release(resume=True, prerelease=True, draft=draft)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(args[:3], ["release", "upload", TAG])
+        self.assertTrue(all("dist/" + name in args for name in FILES))
+        self.assertIn("--clobber", args)
+        self.assertEqual(args[-5:], ["release", "edit", TAG, "--draft=false", "--prerelease=true"])
+        draft["author"]["login"] = "someone-else"
+        result, args = self.invoke_release(resume=True, draft=draft)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIsNone(args, "Unmanaged drafts must not be changed")
 
 
 if __name__ == "__main__":

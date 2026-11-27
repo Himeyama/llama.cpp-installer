@@ -85,6 +85,30 @@ class ReleaseResolveTests(unittest.TestCase):
         self.assertEqual(build, "true")
         self.assertEqual([item["tag"] for item in tags], [f"b{12800 + i}" for i in range(21) if i != 5])
 
+    def test_schedule_retries_managed_drafts_but_not_other_drafts(self):
+        def draft(tag, author):
+            return {"draft": True, "tag_name": tag, "author": {"login": author},
+                    "name": f"llama.cpp {tag} (Windows x64)",
+                    "body": f"CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp {tag}](https://example.com)."}
+        own = [{"draft": False, "tag_name": "v1.1.0"},
+               draft("b12816", "github-actions[bot]"), draft("b12817", "someone-else")]
+        upstream = [{"tag": tag, "prerelease": True, "published_at": "2026-11-27T12:00:00Z"}
+                    for tag in ("b12816", "b12817")]
+        tags, build = self.resolve(own, "schedule", upstream=upstream)
+        self.assertEqual(build, "true")
+        self.assertEqual([item["tag"] for item in tags], ["b12816"])
+        self.assertTrue(tags[0]["resume_draft"])
+
+    def test_first_managed_stable_draft_is_retried(self):
+        own = [{"draft": True, "tag_name": "v1.1.0", "author": {"login": "github-actions[bot]"},
+                "name": "llama.cpp v1.1.0 (Windows x64)",
+                "body": "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp v1.1.0](https://example.com)."}]
+        upstream = [{"tag": "v1.1.0", "prerelease": False, "published_at": "2026-11-26T09:16:47Z"}]
+        tags, build = self.resolve(own, "schedule", upstream=upstream)
+        self.assertEqual(build, "true")
+        self.assertEqual([item["tag"] for item in tags], ["v1.1.0"])
+        self.assertTrue(tags[0]["resume_draft"])
+
 
 if __name__ == "__main__":
     unittest.main()
