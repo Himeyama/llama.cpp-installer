@@ -326,7 +326,10 @@ jobs:
           set -euo pipefail
           for backend in cpu cuda vulkan rocm; do
             file="dist/llama-$RELEASE_TAG-win-x64-$backend-Setup.exe"
-            test -f "$file" && test -f "$file.sha256"
+            if [[ ! -f "$file" || ! -f "$file.sha256" ]]; then
+              echo "Missing installer or checksum: $file" >&2
+              exit 1
+            fi
           done
           flags=()
           if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
