@@ -1,0 +1,43 @@
+name: Test CUDA setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: llama.cpp release tag
+        required: true
+        default: v1.1.0
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: installer
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ inputs.tag }}
+          path: llama.cpp
+          persist-credentials: false
+      - name: Fix CUDA archive extraction
+        shell: pwsh
+        run: ./installer/scripts/patch-cuda-setup.ps1 -ActionPath ./llama.cpp/.github/actions/windows-setup-cuda/action.yml
+      - name: Install CUDA Toolkit
+        uses: ./llama.cpp/.github/actions/windows-setup-cuda
+        with:
+          cuda_version: '12.4'
+          cuda_arch: x64
+      - name: Verify CUDA toolkit files
+        shell: pwsh
+        run: |
+          & "$env:CUDA_PATH/bin/nvcc.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'nvcc failed' }
+          foreach ($file in @('include/cuda_runtime.h', 'lib/x64/cublas.lib', 'bin/cublas64_12.dll', 'bin/cublasLt64_12.dll', 'bin/cudart64_12.dll')) {
+            if (!(Test-Path (Join-Path $env:CUDA_PATH $file))) { throw "Missing CUDA file: $file" }
+          }
