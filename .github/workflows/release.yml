@@ -127,7 +127,7 @@ jobs:
         run: |
           $source = (Resolve-Path llama.cpp/build/bin/Release).Path
           $out = Join-Path $env:RUNNER_TEMP 'installer-output'
-          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=cpu" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-cpu-Setup.exe"
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=cpu" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-cpu-Setup.exe"
           if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
           $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
@@ -287,7 +287,7 @@ jobs:
         run: |
           $source = if ($env:BACKEND -eq 'rocm') { (Resolve-Path rocm-payload).Path } else { (Resolve-Path llama.cpp/build/bin/Release).Path }
           $out = Join-Path $env:RUNNER_TEMP 'installer-output'
-          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=$env:BACKEND" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-$env:BACKEND-Setup.exe"
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=$env:BACKEND" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-$env:BACKEND-Setup.exe"
           if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
           $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
