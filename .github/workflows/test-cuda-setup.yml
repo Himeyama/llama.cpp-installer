@@ -45,5 +45,6 @@ jobs:
       - name: Configure llama.cpp with CUDA
         shell: pwsh
         run: |
-          cmake -S llama.cpp -B llama.cpp/build -G 'Ninja Multi-Config' -DGGML_NATIVE=OFF -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DGGML_CUDA=ON -DGGML_CUDA_CCCL_VERSION=v3.4.3
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-G', 'Ninja Multi-Config', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON', '-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3')
+          & cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { throw 'CUDA CMake configuration failed' }
