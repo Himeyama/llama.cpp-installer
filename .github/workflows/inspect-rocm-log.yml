@@ -17,7 +17,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141144832864/logs" > "$RUNNER_TEMP/rocm.log"
+          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141148581807/logs" > "$RUNNER_TEMP/rocm.log"
           python3 - "$RUNNER_TEMP/rocm.log" <<'PYCODE'
           import collections, os, re, sys
           tail = collections.deque(maxlen=90)
