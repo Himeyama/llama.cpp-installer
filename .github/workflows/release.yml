@@ -11,7 +11,7 @@ on:
     - cron: '23 */6 * * *'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: llama-installer-release
@@ -34,7 +34,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_TAG: ${{ inputs.tag }}
-          EVENT_NAME: ${{ github.event_name }}
         shell: bash
         run: |
           set -euo pipefail
@@ -51,13 +50,9 @@ jobs:
                 (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
               .[] | select(.draft == false or managed) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$own" | sort -V | head -n 1)
             if [[ -z "$baseline_tag" ]]; then
-              if [[ "$EVENT_NAME" == schedule ]]; then
-                echo 'Run the workflow manually once before automatic releases.'
-                candidates='[]'
-              else
-                release=$(gh api repos/ggml-org/llama.cpp/releases/latest)
-                candidates=$(jq -c '[{tag: .tag_name, prerelease: .prerelease, published_at: .published_at}]' <<< "$release")
-              fi
+              # Bootstrap at the latest stable release without rebuilding historical releases.
+              release=$(gh api repos/ggml-org/llama.cpp/releases/latest)
+              candidates=$(jq -c '[{tag: .tag_name, prerelease: .prerelease, published_at: .published_at}]' <<< "$release")
             else
               baseline=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$baseline_tag" --jq '.published_at')
               upstream=$(gh api --paginate 'repos/ggml-org/llama.cpp/releases?per_page=100' --jq '.[] | select(.draft == false) | {tag: .tag_name, prerelease, published_at}' | jq -s '.')
@@ -307,6 +302,9 @@ jobs:
       max-parallel: 2
       matrix:
         release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+    env:
+      ROCM_VERSION: '10.0.0'
+      ROCM_GPU_TARGETS: 'gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -337,7 +335,7 @@ jobs:
       - name: Install ROCm
         uses: ./llama.cpp/.github/actions/windows-setup-rocm
         with:
-          version: '10.0.0'
+          version: ${{ env.ROCM_VERSION }}
       - name: Configure ROCm compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
@@ -370,32 +368,63 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-cpu-binaries
-          path: rocm-payload
+          path: rocm-payload/app
       - name: Build llama.cpp ROCm variant
         shell: pwsh
         run: |
-          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON', '-G', 'Ninja Multi-Config', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU=OFF', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types', "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", '-DAMDGPU_TARGETS=gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201')
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON', '-G', 'Ninja Multi-Config', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU=OFF', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types', '-DCMAKE_CXX_FLAGS=-Wno-ignored-attributes', '-DCMAKE_HIP_FLAGS=-Wno-ignored-attributes', "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", "-DAMDGPU_TARGETS=$env:ROCM_GPU_TARGETS")
           & cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
           cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS --target ggml-hip
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
           $dir = 'llama.cpp/build/bin/Release'
           if (!(Test-Path "$dir/ggml-hip.dll")) { throw 'ROCm backend was not built' }
-          Copy-Item "$dir/ggml-hip.dll" rocm-payload/ -Force
+          Copy-Item "$dir/ggml-hip.dll" rocm-payload/app/ -Force
 
-          # Fail the build if a required runtime component is missing.
+      - name: Collect and check ROCm runtime dependencies
+        shell: pwsh
+        run: |
           $bin = (rocm-sdk path --bin).Trim()
-          $patterns = @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll', 'hipblas.dll', 'rocblas.dll', 'hipblaslt.dll')
-          foreach ($pattern in $patterns) {
-            $files = @(Get-ChildItem -Path $bin -Filter $pattern -File -ErrorAction SilentlyContinue)
-            if (!$files) { throw "ROCm runtime not found: $pattern" }
-            foreach ($f in $files) {
-              Copy-Item $f.FullName -Destination rocm-payload/ -Force
+          if ($LASTEXITCODE -ne 0 -or !$bin) { throw 'ROCm SDK bin path missing' }
+          $payload = (Resolve-Path rocm-payload/app).Path
+          $runtime = @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll', 'hipblas.dll', 'rocblas.dll', 'libhipblaslt.dll', 'rocsolver.dll')
+          foreach ($dll in $runtime) {
+            $source = Join-Path $bin $dll
+            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "ROCm runtime not found: $dll" }
+            Copy-Item -LiteralPath $source -Destination $payload -Force
+          }
+
+          # Follow direct and delay-loaded imports from the backend and the SDK DLLs.
+          $pending = [System.Collections.Generic.Queue[string]]::new()
+          foreach ($dll in (@('ggml-hip.dll') + $runtime)) { $pending.Enqueue($dll) }
+          $checked = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          while ($pending.Count -gt 0) {
+            $dll = $pending.Dequeue()
+            if (!$checked.Add($dll)) { continue }
+            $imports = & dumpbin /nologo /dependents (Join-Path $payload $dll)
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect DLL imports: $dll" }
+            foreach ($line in $imports) {
+              if ($line -notmatch '^\s+([\w.-]+\.dll)\s*$') { continue }
+              $dependency = $Matches[1]
+              $source = Join-Path $bin $dependency
+              if (Test-Path -LiteralPath $source -PathType Leaf) {
+                Copy-Item -LiteralPath $source -Destination $payload -Force
+              }
+              if (Test-Path -LiteralPath (Join-Path $payload $dependency) -PathType Leaf) {
+                Write-Host "$dll -> $dependency (packaged)"
+                $pending.Enqueue($dependency)
+              } elseif ($dependency -notmatch '^(api-ms-win-|ext-ms-win-)' -and
+                  !(Test-Path -LiteralPath (Join-Path "$env:SystemRoot\System32" $dependency) -PathType Leaf)) {
+                throw "Unresolved DLL dependency: $dll -> $dependency"
+              }
             }
           }
-          $rocblasDir = Join-Path $bin 'rocblas'
-          if (!(Test-Path $rocblasDir -PathType Container)) { throw 'ROCm rocblas runtime directory not found' }
-          Copy-Item $rocblasDir -Destination rocm-payload/ -Recurse -Force
+      - name: Collect ROCm BLAS kernel data for every build target
+        shell: pwsh
+        run: |
+          python installer/scripts/collect-rocm-kernels.py rocm-payload $env:ROCM_VERSION $env:ROCM_GPU_TARGETS
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm kernel collection failed' }
+          Get-PSDrive -Name C, D -ErrorAction SilentlyContinue | Format-Table Name, Used, Free
       - name: Build HSIS CLI
         if: steps.cache-hsis.outputs.cache-hit != 'true'
         shell: pwsh
@@ -409,9 +438,9 @@ jobs:
           RELEASE_TAG: ${{ matrix.release.tag }}
           HSIS_7ZIP_PATH: C:\Program Files\7-Zip\7z.exe
         run: |
-          $source = (Resolve-Path rocm-payload).Path
+          $source = (Resolve-Path rocm-payload/app).Path
           $out = Join-Path $env:RUNNER_TEMP 'installer-output'
-          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=rocm" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-rocm-Setup.exe"
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=rocm" "-DSOURCE_DIR=$source" "-DKPACK_DIR=$source/../.kpack" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-rocm-Setup.exe"
           if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
           $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
@@ -419,6 +448,15 @@ jobs:
           Copy-Item $files[0].FullName installer/dist/
           $hash = (Get-FileHash $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($files[0].Name)" | Set-Content "installer/dist/$($files[0].Name).sha256" -Encoding ascii
+      - name: Verify installer payload and checksum
+        shell: pwsh
+        env:
+          HSIS_7ZIP_PATH: C:\Program Files\7-Zip\7z.exe
+        run: |
+          $setup = @(Get-ChildItem installer/dist -Filter '*-Setup.exe' -File)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one ROCm installer' }
+          python installer/scripts/verify-rocm-package.py $setup[0].FullName rocm-payload $env:HSIS_7ZIP_PATH
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm installer verification failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-rocm
@@ -427,7 +465,9 @@ jobs:
 
   publish:
     needs: [resolve, build, gpu, rocm]
-    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' && github.ref_name == github.event.repository.default_branch }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -449,12 +489,19 @@ jobs:
           RESUME_DRAFT: ${{ matrix.release.resume_draft }}
         run: |
           set -euo pipefail
+          assets=()
           for backend in cpu cuda vulkan rocm; do
-            file="dist/llama-$RELEASE_TAG-win-x64-$backend-Setup.exe"
-            if [[ ! -f "$file" || ! -f "$file.sha256" ]]; then
+            file="llama-$RELEASE_TAG-win-x64-$backend-Setup.exe"
+            if [[ ! -f "dist/$file" || ! -f "dist/$file.sha256" ]]; then
               echo "Missing installer or checksum: $file" >&2
               exit 1
             fi
+            expected=$(cd dist && sha256sum -- "$file")
+            if [[ "$(tr -d '\r' < "dist/$file.sha256")" != "$expected" ]]; then
+              echo "Checksum mismatch: $file" >&2
+              exit 1
+            fi
+            assets+=("dist/$file" "dist/$file.sha256")
           done
           flags=()
           if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
@@ -465,8 +512,8 @@ jobs:
               . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
               $r.name == ("llama.cpp " + $tag + " (Windows x64)") and
               (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
-            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
             gh release edit "$RELEASE_TAG" --draft=false "--prerelease=$IS_PRERELEASE"
           else
-            gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --title "llama.cpp $RELEASE_TAG (Windows x64)" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "llama.cpp $RELEASE_TAG (Windows x64)" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
           fi

@@ -66,9 +66,9 @@ class ReleaseResolveTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in (root / "output.txt").read_text().splitlines())
             return json.loads(outputs["tags"]), outputs["build"]
 
-    def test_first_scheduled_run_waits_for_manual_bootstrap(self):
+    def test_first_scheduled_run_builds_latest_stable(self):
         tags, build = self.resolve([], "schedule")
-        self.assertEqual((tags, build), ([], "false"))
+        self.assertEqual(([item["tag"] for item in tags], build), (["v1.1.0"], "true"))
 
     def test_manual_run_resolves_latest_or_explicit_tag(self):
         tags, build = self.resolve([], "workflow_dispatch")

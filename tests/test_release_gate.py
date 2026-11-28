@@ -1,5 +1,6 @@
 """Exercise the actual release shell with a fake GitHub CLI and temporary files."""
 
+import hashlib
 import os
 import json
 from pathlib import Path
@@ -45,14 +46,18 @@ def bash_path():
 
 
 class ReleaseGateTests(unittest.TestCase):
-    def invoke_release(self, missing=None, prerelease=False, resume=False, draft=None):
+    def invoke_release(self, missing=None, prerelease=False, resume=False, draft=None, corrupt=None):
         with tempfile.TemporaryDirectory(prefix="llama-release-gate-") as temp:
             root = Path(temp)
             dist = root / "dist"
             dist.mkdir()
             for name in FILES:
                 if name != missing:
-                    (dist / name).write_bytes(b"fixture")
+                    if name.endswith(".sha256"):
+                        digest = hashlib.sha256(b"fixture").hexdigest()
+                        (dist / name).write_text(f"{digest}  {name[:-7]}\n", encoding="ascii")
+                    else:
+                        (dist / name).write_bytes(b"corrupt" if name == corrupt else b"fixture")
             env = os.environ.copy()
             env.update(RELEASE_TAG=TAG, IS_PRERELEASE=str(prerelease).lower(),
                        RESUME_DRAFT=str(resume).lower(), TEST_DRAFT=json.dumps(draft),
@@ -81,6 +86,12 @@ gh() {
                 result, args = self.invoke_release(missing=missing)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIsNone(args, "Release creation must not be attempted")
+
+    def test_rejects_incorrect_checksum(self):
+        result, args = self.invoke_release(corrupt=FILES[-2])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Checksum mismatch", result.stderr)
+        self.assertIsNone(args)
 
     def test_complete_stable_and_prerelease_include_all_assets(self):
         for prerelease in (False, True):
