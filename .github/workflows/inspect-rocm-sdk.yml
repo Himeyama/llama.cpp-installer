@@ -1,0 +1,39 @@
+name: Inspect ROCm SDK runtime
+on:
+  push:
+    branches: [diagnostic/rocm-v1.1.0-warnings]
+    paths: [".github/workflows/inspect-rocm-sdk.yml"]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: v1.1.0
+          path: llama.cpp
+          persist-credentials: false
+      - name: Install ROCm
+        uses: ./llama.cpp/.github/actions/windows-setup-rocm
+        with:
+          version: '10.0.0'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Inspect SDK files and dependencies
+        shell: pwsh
+        run: |
+          & C:\TheRock\build\.venv\Scripts\Activate.ps1
+          rocm-sdk init
+          if ($LASTEXITCODE -ne 0) { throw 'SDK initialization failed' }
+          $root = (rocm-sdk path --root).Trim()
+          $bin = (rocm-sdk path --bin).Trim()
+          Write-Host "SDK root: $root; SDK bin: $bin"
+          Write-Host 'Matching hipblaslt files:'
+          Get-ChildItem -Path $root -Recurse -File -Filter '*hipblaslt*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          Write-Host 'Selected runtime binaries:'
+          Get-ChildItem -Path $bin -File -Filter '*blas*.dll' | Select-Object -ExpandProperty Name
+          $dll = Join-Path $bin 'hipblas.dll'
+          if (Test-Path $dll) { & dumpbin /dependents $dll }
+          Write-Host 'Installed ROCm packages:'
+          python -m pip list | Select-String -Pattern 'rocm|hipblas|rocblas'
