@@ -29,7 +29,7 @@ def verify(setup: Path, payload: Path, seven_zip: str) -> None:
             raise ValueError("Invalid HSIS payload header")
         files = json.loads(executable.read(manifest_size))["Files"]
         expected = {
-            PureWindowsPath("app", *file.relative_to(payload).parts)
+            PureWindowsPath(*file.relative_to(payload).parts)
             for file in payload.rglob("*")
             if file.is_file()
         }

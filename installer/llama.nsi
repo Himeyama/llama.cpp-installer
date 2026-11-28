@@ -13,6 +13,10 @@ RequestExecutionLevel user
 Section "llama.cpp"
   SetOutPath "$INSTDIR\app"
   File /r "${SOURCE_DIR}\*"
+!ifdef KPACK_DIR
+  SetOutPath "$INSTDIR\.kpack"
+  File /r "${KPACK_DIR}\*"
+!endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\llama.cpp-${BACKEND}" "DisplayName" "llama.cpp (${BACKEND})"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\llama.cpp-${BACKEND}" "DisplayVersion" "${APP_VERSION}"
@@ -23,6 +27,9 @@ SectionEnd
 
 Section "Uninstall"
   RMDir /r "$INSTDIR\app"
+!ifdef KPACK_DIR
+  RMDir /r "$INSTDIR\.kpack"
+!endif
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\llama.cpp-${BACKEND}"
