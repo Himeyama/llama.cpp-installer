@@ -17,7 +17,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141052762917/logs" > "$RUNNER_TEMP/rocm.log"
+          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141144832864/logs" > "$RUNNER_TEMP/rocm.log"
           python3 - "$RUNNER_TEMP/rocm.log" <<'PYCODE'
           import collections, os, re, sys
           tail = collections.deque(maxlen=90)
@@ -28,11 +28,11 @@ jobs:
               for raw in f:
                   line = ansi.sub('', raw).rstrip().replace('::', ': :')
                   tail.append(line[:1000])
-                  if 'ignored-attributes' in line: warning += 1
+                  if re.search(r"warning:.*\[-Wignored-attributes\]", line): warning += 1
                   if re.search(r'error|failed|exception|ninja:|killed', line, re.I) and len(errors) < 30:
                       errors.append(line[:1000])
           print('Log size:', os.path.getsize(sys.argv[1]))
-          print('ignored-attributes mentions:', warning)
+          print('ignored-attributes warning lines:', warning)
           print('ERROR MATCHES')
           print('\n'.join(errors))
           print('LAST LINES')
