@@ -19,17 +19,22 @@ jobs:
           set -euo pipefail
           gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141052762917/logs" > "$RUNNER_TEMP/rocm.log"
           python3 - "$RUNNER_TEMP/rocm.log" <<'PYCODE'
-          import re, sys
-          patterns = re.compile(r'fatal error:|\berror:|FAILED:|ninja: build stopped|Process completed with exit code', re.I)
-          warning = re.compile(r'warning:.*\[-Wignored-attributes\]')
-          count = 0
-          matches = []
+          import collections, os, re, sys
+          tail = collections.deque(maxlen=90)
+          warning = 0
+          errors = []
+          ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
           with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
-              for line in f:
-                  if warning.search(line): count += 1
-                  if patterns.search(line) and len(matches) < 60:
-                      matches.append(line.rstrip()[:3000])
-          print('ignored-attributes warning lines:', count)
-          print('First matching error lines:')
-          print('\n'.join(matches) if matches else '(none)')
+              for raw in f:
+                  line = ansi.sub('', raw).rstrip().replace('::', ': :')
+                  tail.append(line[:1000])
+                  if 'ignored-attributes' in line: warning += 1
+                  if re.search(r'error|failed|exception|ninja:|killed', line, re.I) and len(errors) < 30:
+                      errors.append(line[:1000])
+          print('Log size:', os.path.getsize(sys.argv[1]))
+          print('ignored-attributes mentions:', warning)
+          print('ERROR MATCHES')
+          print('\n'.join(errors))
+          print('LAST LINES')
+          print('\n'.join(tail))
           PYCODE
