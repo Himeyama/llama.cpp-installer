@@ -101,15 +101,34 @@ jobs:
           ref: v0.11.2
           path: hsis
           persist-credentials: false
+      - name: Cache HSIS CLI
+        id: cache-hsis
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hsis-cli
+          key: hsis-cli-v0.11.2-win-x64
       - uses: actions/setup-dotnet@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
         with:
           dotnet-version: 9.0.x
+      - name: Configure compilation cache
+        uses: ggml-org/ccache-action@v1.2.24
+        with:
+          key: windows-cpu-${{ matrix.release.tag }}-x64
+          restore-keys: |
+            windows-cpu-x64
+          evict-old-files: 1d
+          max-size: 1G
+      - uses: ilammy/msvc-dev-cmd@v1
       - name: Build llama.cpp (Windows x64 CPU)
         shell: pwsh
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
-          cmake -S llama.cpp -B llama.cpp/build -A x64 -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
+          cmake -S llama.cpp -B llama.cpp/build -G "Ninja Multi-Config" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
-          cmake --build llama.cpp/build --config Release --parallel
+          cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
           if (!(Test-Path llama.cpp/build/bin/Release/llama-cli.exe)) { throw 'llama-cli.exe was not built' }
           Copy-Item llama.cpp/LICENSE llama.cpp/build/bin/Release/LICENSE
@@ -129,6 +148,7 @@ jobs:
           path: llama.cpp/build/bin/Release/*
           if-no-files-found: error
       - name: Build HSIS CLI
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           dotnet publish hsis/src/Hsis.Cli/Hsis.Cli.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/hsis-cli"
@@ -155,16 +175,17 @@ jobs:
           name: llama-${{ matrix.release.tag }}-win-x64-cpu
           path: installer/dist/*
           if-no-files-found: error
+
   gpu:
-    needs: [resolve, build]
-    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
     runs-on: windows-2022
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 4
       matrix:
         release: ${{ fromJSON(needs.resolve.outputs.tags) }}
-        backend: [vulkan, cuda, rocm]
+        backend: [vulkan, cuda]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -182,7 +203,14 @@ jobs:
           ref: v0.11.2
           path: hsis
           persist-credentials: false
+      - name: Cache HSIS CLI
+        id: cache-hsis
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hsis-cli
+          key: hsis-cli-v0.11.2-win-x64
       - uses: actions/setup-dotnet@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
         with:
           dotnet-version: 9.0.x
       - name: Install Vulkan SDK
@@ -206,26 +234,122 @@ jobs:
         with:
           cuda_version: '12.4'
           cuda_arch: x64
+      - name: Configure compilation cache
+        uses: ggml-org/ccache-action@v1.2.24
+        with:
+          key: windows-${{ matrix.backend }}-${{ matrix.release.tag }}-x64
+          restore-keys: |
+            windows-${{ matrix.backend }}-x64
+          evict-old-files: 1d
+          max-size: 1G
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build llama.cpp GPU variant
+        shell: pwsh
+        env:
+          BACKEND: ${{ matrix.backend }}
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+        run: |
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-G', 'Ninja Multi-Config', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
+          if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-DGGML_VULKAN=ON') }
+          if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
+          & cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
+          cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
+          $dir = 'llama.cpp/build/bin/Release'
+          if (!(Test-Path "$dir/llama-cli.exe")) { throw 'llama-cli.exe was not built' }
+          Copy-Item llama.cpp/LICENSE "$dir/LICENSE"
+          if ($env:BACKEND -eq 'cuda') {
+            foreach ($pattern in @('cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll')) {
+              $dlls = @(Get-ChildItem "$env:CUDA_PATH/bin" -Filter $pattern -File)
+              if (!$dlls) { throw "CUDA runtime not found: $pattern" }
+              $dlls | Copy-Item -Destination $dir -Force
+            }
+          }
+      - name: Build HSIS CLI
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          dotnet publish hsis/src/Hsis.Cli/Hsis.Cli.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/hsis-cli"
+          if ($LASTEXITCODE -ne 0) { throw 'HSIS CLI build failed' }
+          Copy-Item hsis/src/Hsis.App/Hsis.ico "$env:RUNNER_TEMP/hsis-cli/Template/src/Hsis.App/Hsis.ico"
+      - name: Build installer and checksum
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ matrix.release.tag }}
+          BACKEND: ${{ matrix.backend }}
+          HSIS_7ZIP_PATH: C:\Program Files\7-Zip\7z.exe
+        run: |
+          $source = (Resolve-Path llama.cpp/build/bin/Release).Path
+          $out = Join-Path $env:RUNNER_TEMP 'installer-output'
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=$env:BACKEND" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-$env:BACKEND-Setup.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
+          $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
+          if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
+          New-Item -ItemType Directory -Path installer/dist -Force | Out-Null
+          Copy-Item $files[0].FullName installer/dist/
+          $hash = (Get-FileHash $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($files[0].Name)" | Set-Content "installer/dist/$($files[0].Name).sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-${{ matrix.release.tag }}-win-x64-${{ matrix.backend }}
+          path: installer/dist/*
+          if-no-files-found: error
+
+  rocm:
+    needs: [resolve, build]
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: installer
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ matrix.release.tag }}
+          path: llama.cpp
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: Himeyama/hsis
+          ref: v0.11.2
+          path: hsis
+          persist-credentials: false
+      - name: Cache HSIS CLI
+        id: cache-hsis
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hsis-cli
+          key: hsis-cli-v0.11.2-win-x64
+      - uses: actions/setup-dotnet@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: 9.0.x
       - name: Install ROCm
-        if: matrix.backend == 'rocm'
         uses: ./llama.cpp/.github/actions/windows-setup-rocm
         with:
           version: '10.0.0'
       - name: Configure ROCm compilation cache
-        if: matrix.backend == 'rocm'
         uses: ggml-org/ccache-action@v1.2.24
         with:
           key: windows-rocm-10.0.0-x64
           evict-old-files: 1d
           max-size: 1G
       - name: Tune ROCm cache
-        if: matrix.backend == 'rocm'
         shell: pwsh
         run: |
           ccache --set-config=depend_mode=true
           if ($LASTEXITCODE -ne 0) { throw 'ccache configuration failed' }
       - name: Set up ROCm environment
-        if: matrix.backend == 'rocm'
         shell: pwsh
         run: |
           & C:\TheRock\build\.venv\Scripts\Activate.ps1
@@ -243,51 +367,37 @@ jobs:
           'C:\TheRock\build\.venv\Scripts' >> $env:GITHUB_PATH
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Download CPU binaries for ROCm package
-        if: matrix.backend == 'rocm'
         uses: actions/download-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-cpu-binaries
           path: rocm-payload
-      - name: Build llama.cpp GPU variant
+      - name: Build llama.cpp ROCm variant
         shell: pwsh
-        env:
-          BACKEND: ${{ matrix.backend }}
         run: |
-          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
-          if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-A', 'x64', '-DGGML_VULKAN=ON') }
-          if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-G', 'Ninja Multi-Config', '-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
-          if ($env:BACKEND -eq 'rocm') {
-            $cmakeArgs += @('-G', 'Ninja Multi-Config', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU=OFF', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types', "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", '-DAMDGPU_TARGETS=gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201')
-          }
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON', '-G', 'Ninja Multi-Config', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU=OFF', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types', "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", '-DAMDGPU_TARGETS=gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201')
           & cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
-          $target = @()
-          if ($env:BACKEND -eq 'rocm') { $target = @('--target', 'ggml-hip') }
-          cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS @target
+          cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS --target ggml-hip
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
           $dir = 'llama.cpp/build/bin/Release'
-          if ($env:BACKEND -eq 'rocm') {
-            if (!(Test-Path "$dir/ggml-hip.dll")) { throw 'ROCm backend was not built' }
-            Copy-Item "$dir/ggml-hip.dll" rocm-payload/ -Force
-            $dir = 'rocm-payload'
-          } else {
-            if (!(Test-Path "$dir/llama-cli.exe")) { throw 'llama-cli.exe was not built' }
-            Copy-Item llama.cpp/LICENSE "$dir/LICENSE"
-          }
-          if ($env:BACKEND -eq 'cuda') {
-            foreach ($pattern in @('cudart64_*.dll', 'cublas64_*.dll', 'cublasLt64_*.dll')) {
-              $dlls = @(Get-ChildItem "$env:CUDA_PATH/bin" -Filter $pattern -File)
-              if (!$dlls) { throw "CUDA runtime not found: $pattern" }
-              $dlls | Copy-Item -Destination $dir -Force
+          if (!(Test-Path "$dir/ggml-hip.dll")) { throw 'ROCm backend was not built' }
+          Copy-Item "$dir/ggml-hip.dll" rocm-payload/ -Force
+
+          # Fail the build if a required runtime component is missing.
+          $bin = (rocm-sdk path --bin).Trim()
+          $patterns = @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll', 'hipblas.dll', 'rocblas.dll', 'hipblaslt.dll')
+          foreach ($pattern in $patterns) {
+            $files = @(Get-ChildItem -Path $bin -Filter $pattern -File -ErrorAction SilentlyContinue)
+            if (!$files) { throw "ROCm runtime not found: $pattern" }
+            foreach ($f in $files) {
+              Copy-Item $f.FullName -Destination rocm-payload/ -Force
             }
           }
-          if ($env:BACKEND -eq 'rocm') {
-            $bin = (rocm-sdk path --bin).Trim()
-            foreach ($dll in @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll')) {
-              Copy-Item "$bin/$dll" $dir -Force -ErrorAction Stop
-            }
-          }
+          $rocblasDir = Join-Path $bin 'rocblas'
+          if (!(Test-Path $rocblasDir -PathType Container)) { throw 'ROCm rocblas runtime directory not found' }
+          Copy-Item $rocblasDir -Destination rocm-payload/ -Recurse -Force
       - name: Build HSIS CLI
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           dotnet publish hsis/src/Hsis.Cli/Hsis.Cli.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/hsis-cli"
@@ -297,12 +407,11 @@ jobs:
         shell: pwsh
         env:
           RELEASE_TAG: ${{ matrix.release.tag }}
-          BACKEND: ${{ matrix.backend }}
           HSIS_7ZIP_PATH: C:\Program Files\7-Zip\7z.exe
         run: |
-          $source = if ($env:BACKEND -eq 'rocm') { (Resolve-Path rocm-payload).Path } else { (Resolve-Path llama.cpp/build/bin/Release).Path }
+          $source = (Resolve-Path rocm-payload).Path
           $out = Join-Path $env:RUNNER_TEMP 'installer-output'
-          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=$env:BACKEND" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-$env:BACKEND-Setup.exe"
+          & "$env:RUNNER_TEMP/hsis-cli/hsis.exe" build installer/installer/llama.nsi --output $out --version "$env:RELEASE_TAG" "-DAPP_VERSION=$env:RELEASE_TAG" "-DBACKEND=rocm" "-DSOURCE_DIR=$source" "-DOUTPUT_FILE=llama-$env:RELEASE_TAG-win-x64-rocm-Setup.exe"
           if ($LASTEXITCODE -ne 0) { throw 'HSIS installer build failed' }
           $files = @(Get-ChildItem $out -Filter '*-Setup.exe' -Recurse -File)
           if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
@@ -312,12 +421,12 @@ jobs:
           "$hash  $($files[0].Name)" | Set-Content "installer/dist/$($files[0].Name).sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: llama-${{ matrix.release.tag }}-win-x64-${{ matrix.backend }}
+          name: llama-${{ matrix.release.tag }}-win-x64-rocm
           path: installer/dist/*
           if-no-files-found: error
 
   publish:
-    needs: [resolve, build, gpu]
+    needs: [resolve, build, gpu, rocm]
     if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
     runs-on: ubuntu-latest
     strategy:

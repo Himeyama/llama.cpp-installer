@@ -10,22 +10,8 @@ llama.cpp の Windows x64 CPU・CUDA 12.4・Vulkan・ROCm 10.0 版をソース�
 
 ## インストール
 
-Windows 11 x64 向けです。Microsoft Visual C++ 再頒布可能パッケージ（x64）が必要です。CPU 版のほか、対応する GPU とドライバーに合わせて CUDA、Vulkan、ROCm を選択できます。CUDA は対応する NVIDIA ドライバー、Vulkan は Vulkan 対応ドライバーが必要です。ROCm は対応 AMD GPU と ROCm 10.0 の実行環境が必要で、hipBLAS、rocBLAS、rocSOLVER、hipBLASLt などのライブラリとカーネルを利用できるようにしてください。ハードウェアの対応状況は [本家のビルド手順](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) を参照してください。
+Windows 11 x64 向けです。Microsoft Visual C++ 再頒布可能パッケージ（x64）が必要です。CPU 版のほか、対応する GPU とドライバーに合わせて CUDA、Vulkan、ROCm を選択できます。CUDA は対応する NVIDIA ドライバー、Vulkan は Vulkan 対応ドライバーが必要です。ROCm は対応 AMD GPU（RDNA 1〜4 シリーズ等）と対応ドライバーが必要です。ハードウェアの対応状況は [本家のビルド手順](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md) を参照してください。
 
 ユーザー単位で既定の `%LOCALAPPDATA%\Programs\llama.cpp-<種類>\app` に配置し、Windows のアプリ一覧から削除できます。種類ごとに別のフォルダーにインストールされます。コマンドはそのフォルダーから実行してください。PATH は変更しません。モデルなどのユーザーデータは `app` フォルダーの外に保存してください。アンインストール時に `app` 内は削除されます。
 
-### ROCm 実行環境の準備例
-
-ROCm のライブラリが未導入の場合、Python が使える Windows x64 環境では、[本家のビルド手順](https://github.com/ggml-org/llama.cpp/blob/v1.1.0/.github/actions/windows-setup-rocm/action.yml)と同じ ROCm 10.0 のパッケージをユーザー専用の仮想環境に用意できます。ダウンロードと展開には空き容量が必要です。
-
-```powershell
-$rocmVenv = Join-Path $env:LOCALAPPDATA 'llama.cpp-rocm-runtime'
-python -m venv $rocmVenv
-& "$rocmVenv\Scripts\python.exe" -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ 'rocm[libraries,devel]==10.0.0'
-& "$rocmVenv\Scripts\rocm-sdk.exe" init
-$rocmBin = (& "$rocmVenv\Scripts\rocm-sdk.exe" path --bin).Trim()
-$env:PATH = "$rocmBin;$env:PATH"
-& "$env:LOCALAPPDATA\Programs\llama.cpp-rocm\app\llama-cli.exe" --list-devices
-```
-
-`PATH` の変更は実行した PowerShell セッション内だけで有効です。別のセッションでは、最初の `$rocmVenv` の設定行と最後の3行を実行してください。インストール先を変更した場合は `llama-cli.exe` のパスも変更してください。仮想環境はアプリ本体とは別のフォルダーに保存されます。
+ROCm 版には ROCm 10.0 のランタイムライブラリ（`hipblas.dll`, `rocblas.dll` 等）を同梱しています。実行時は `--list-devices` で GPU の認識を確認し、`-ngl 99`（または `--n-gpu-layers 99`）などのオプションでモデルの層を GPU に割り当ててください。
