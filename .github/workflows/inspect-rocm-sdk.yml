@@ -29,8 +29,15 @@ jobs:
           $root = (rocm-sdk path --root).Trim()
           $bin = (rocm-sdk path --bin).Trim()
           Write-Host "SDK root: $root; SDK bin: $bin"
-          Write-Host 'Matching hipblaslt files:'
-          Get-ChildItem -Path $root -Recurse -File -Filter '*hipblaslt*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+          Write-Host 'Tensile data directories and sample files:'
+          Get-ChildItem -Path $root -Recurse -File -Filter 'TensileLibrary*' |
+            Group-Object DirectoryName | ForEach-Object {
+              Write-Host "$($_.Name): $($_.Count) files"
+              $_.Group | Select-Object -First 3 -ExpandProperty Name
+            }
+          Get-ChildItem -Path $root -Recurse -Directory |
+            Where-Object { $_.Name -in @('rocblas', 'hipblaslt', 'hipblaslt-kernels', 'Tensile') } |
+            Select-Object -ExpandProperty FullName
           Write-Host 'Selected runtime binaries:'
           Get-ChildItem -Path $bin -File -Filter '*blas*.dll' | Select-Object -ExpandProperty Name
           $dll = Join-Path $bin 'hipblas.dll'
