@@ -1,8 +1,6 @@
 name: Diagnose ROCm v1.1.0
 
 on:
-  push:
-    branches: [diagnostic/rocm-v1.1.0-warnings]
   workflow_dispatch:
 
 permissions:
