@@ -1,6 +1,9 @@
 name: Diagnose ROCm v1.1.0
 
 on:
+  push:
+    branches: [diagnostic/rocm-v1.1.0-warnings]
+    paths: [".github/workflows/diagnose-rocm.yml", "scripts/verify-rocm-package.py"]
   workflow_dispatch:
 
 permissions:
@@ -201,14 +204,42 @@ jobs:
           if (!(Test-Path "$dir/ggml-hip.dll")) { throw 'ROCm backend was not built' }
           Copy-Item "$dir/ggml-hip.dll" rocm-payload/ -Force
 
-          # Fail the build if a required runtime component is missing.
+      - name: Collect and check ROCm runtime dependencies
+        shell: pwsh
+        run: |
           $bin = (rocm-sdk path --bin).Trim()
-          $patterns = @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll', 'hipblas.dll', 'rocblas.dll', 'hipblaslt.dll')
-          foreach ($pattern in $patterns) {
-            $files = @(Get-ChildItem -Path $bin -Filter $pattern -File -ErrorAction SilentlyContinue)
-            if (!$files) { throw "ROCm runtime not found: $pattern" }
-            foreach ($f in $files) {
-              Copy-Item $f.FullName -Destination rocm-payload/ -Force
+          if ($LASTEXITCODE -ne 0 -or !$bin) { throw 'ROCm SDK bin path missing' }
+          $payload = (Resolve-Path rocm-payload).Path
+          $runtime = @('amdhip64_7.dll', 'rocm_kpack.dll', 'amd_comgr.dll', 'hipblas.dll', 'rocblas.dll', 'libhipblaslt.dll', 'rocsolver.dll')
+          foreach ($dll in $runtime) {
+            $source = Join-Path $bin $dll
+            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "ROCm runtime not found: $dll" }
+            Copy-Item -LiteralPath $source -Destination $payload -Force
+          }
+
+          # Follow direct and delay-loaded imports from the backend and the SDK DLLs.
+          $pending = [System.Collections.Generic.Queue[string]]::new()
+          foreach ($dll in (@('ggml-hip.dll') + $runtime)) { $pending.Enqueue($dll) }
+          $checked = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          while ($pending.Count -gt 0) {
+            $dll = $pending.Dequeue()
+            if (!$checked.Add($dll)) { continue }
+            $imports = & dumpbin /nologo /dependents (Join-Path $payload $dll)
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect DLL imports: $dll" }
+            foreach ($line in $imports) {
+              if ($line -notmatch '^\s+([\w.-]+\.dll)\s*$') { continue }
+              $dependency = $Matches[1]
+              $source = Join-Path $bin $dependency
+              if (Test-Path -LiteralPath $source -PathType Leaf) {
+                Copy-Item -LiteralPath $source -Destination $payload -Force
+              }
+              if (Test-Path -LiteralPath (Join-Path $payload $dependency) -PathType Leaf) {
+                Write-Host "$dll -> $dependency (packaged)"
+                $pending.Enqueue($dependency)
+              } elseif ($dependency -notmatch '^(api-ms-win-|ext-ms-win-)' -and
+                  !(Test-Path -LiteralPath (Join-Path "$env:SystemRoot\System32" $dependency) -PathType Leaf)) {
+                throw "Unresolved DLL dependency: $dll -> $dependency"
+              }
             }
           }
           $rocblasDir = Join-Path $bin 'rocblas'
@@ -237,6 +268,15 @@ jobs:
           Copy-Item $files[0].FullName installer/dist/
           $hash = (Get-FileHash $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($files[0].Name)" | Set-Content "installer/dist/$($files[0].Name).sha256" -Encoding ascii
+      - name: Verify installer payload and checksum
+        shell: pwsh
+        env:
+          HSIS_7ZIP_PATH: C:\Program Files\7-Zip\7z.exe
+        run: |
+          $setup = @(Get-ChildItem installer/dist -Filter '*-Setup.exe' -File)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one ROCm installer' }
+          python installer/scripts/verify-rocm-package.py $setup[0].FullName rocm-payload $env:HSIS_7ZIP_PATH
+          if ($LASTEXITCODE -ne 0) { throw 'ROCm installer verification failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-rocm
