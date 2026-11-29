@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'llama.cpp release tag, e.g. v1.1.0 (blank: latest stable release)'
+        description: 'llama.cpp stable release tag, e.g. v1.1.0 (blank: latest stable release)'
         required: false
         type: string
   schedule:
@@ -39,8 +39,10 @@ jobs:
           set -euo pipefail
           own=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, name, body, author: {login: .author.login}}' | jq -s '.')
           if [[ -n "$REQUESTED_TAG" ]]; then
-            [[ "$REQUESTED_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|b[0-9]+)$ ]] || { echo 'Expected a release tag such as v1.1.0 or b1234' >&2; exit 1; }
+            [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable release tag such as v1.1.0' >&2; exit 1; }
             release=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$REQUESTED_TAG")
+            jq -e --arg tag "$REQUESTED_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' <<< "$release" >/dev/null ||
+              { echo 'The requested upstream release must be a published stable release' >&2; exit 1; }
             candidates=$(jq -c '[{tag: .tag_name, prerelease: .prerelease, published_at: .published_at}]' <<< "$release")
           else
             # Compare upstream publication timestamps; release tags are not all numeric.
@@ -55,8 +57,8 @@ jobs:
               candidates=$(jq -c '[{tag: .tag_name, prerelease: .prerelease, published_at: .published_at}]' <<< "$release")
             else
               baseline=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$baseline_tag" --jq '.published_at')
-              upstream=$(gh api --paginate 'repos/ggml-org/llama.cpp/releases?per_page=100' --jq '.[] | select(.draft == false) | {tag: .tag_name, prerelease, published_at}' | jq -s '.')
-              candidates=$(jq -c --arg baseline "$baseline" '[.[] | select(.published_at >= $baseline) | select(.tag | test("^(v[0-9]+\\.[0-9]+\\.[0-9]+|b[0-9]+)$"))]' <<< "$upstream")
+              upstream=$(gh api --paginate 'repos/ggml-org/llama.cpp/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | {tag: .tag_name, prerelease, published_at}' | jq -s '.')
+              candidates=$(jq -c --arg baseline "$baseline" '[.[] | select(.published_at >= $baseline) | select(.tag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))]' <<< "$upstream")
             fi
           fi
           # Process oldest first, with a bounded matrix; failures remain eligible next time.
@@ -64,7 +66,7 @@ jobs:
             def managed($r): $r.draft == true and $r.author.login == "github-actions[bot]" and
               ($r.name == $r.tag_name or ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)"))) and
               (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
-            [$candidates[0][] as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
+            [$candidates[0][] | select(.prerelease == false and (.tag | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) | . as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
               select($existing == null or managed($existing)) | $c + {resume_draft: ($existing != null)}] |
             sort_by(.published_at) | .[:20]')
           tags=$(jq -c '.[]' <<< "$tags" | while IFS= read -r release; do
@@ -515,13 +517,11 @@ jobs:
             assets+=("dist/$file" "dist/$file.sha256")
           done
           [[ "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          version_label='本家バージョン'
-          if [[ "$RELEASE_TAG" =~ ^b[0-9]+$ ]]; then version_label='本家ビルド番号'; fi
-          notes=$(printf '**%s** [%s](https://github.com/ggml-org/llama.cpp/releases/tag/%s)\n\n**本家コミット** [`%s`](https://github.com/ggml-org/llama.cpp/commit/%s)\n\n%s' \
-            "$version_label" "$RELEASE_TAG" "$RELEASE_TAG" "${UPSTREAM_COMMIT:0:12}" "$UPSTREAM_COMMIT" \
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$IS_PRERELEASE" == 'false' ]] ||
+            { echo 'Only stable releases can be published' >&2; exit 1; }
+          notes=$(printf '**本家バージョン** [%s](https://github.com/ggml-org/llama.cpp/releases/tag/%s)\n\n**本家コミット** [`%s`](https://github.com/ggml-org/llama.cpp/commit/%s)\n\n%s' \
+            "$RELEASE_TAG" "$RELEASE_TAG" "${UPSTREAM_COMMIT:0:12}" "$UPSTREAM_COMMIT" \
             "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements.")
-          flags=()
-          if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
           if [[ "$RESUME_DRAFT" == 'true' ]]; then
             # Only resume drafts identifiable as releases created by this workflow.
             draft=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG")
@@ -530,7 +530,7 @@ jobs:
               ($r.name == $tag or ($r.name | startswith("llama.cpp ") and endswith(" " + $tag + " (Windows x64)"))) and
               (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes" --draft=false "--prerelease=$IS_PRERELEASE"
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes" --draft=false --prerelease=false
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "$notes" "${flags[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "$notes"
           fi

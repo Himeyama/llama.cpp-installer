@@ -93,29 +93,32 @@ gh() {
         self.assertIn("Checksum mismatch", result.stderr)
         self.assertIsNone(args)
 
-    def test_complete_stable_and_prerelease_include_all_assets(self):
-        for prerelease in (False, True):
-            with self.subTest(prerelease=prerelease):
-                result, args = self.invoke_release(prerelease=prerelease)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(args[:3], ["release", "create", TAG])
-                self.assertEqual(args[args.index("--title") + 1], TAG)
-                self.assertIn("https://github.com/ggml-org/llama.cpp/commit/" + "a" * 40, "\n".join(args))
-                self.assertTrue(all("dist/" + name in args for name in FILES))
-                self.assertEqual("--prerelease" in args, prerelease)
+    def test_complete_stable_release_includes_all_assets(self):
+        result, args = self.invoke_release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(args[:3], ["release", "create", TAG])
+        self.assertEqual(args[args.index("--title") + 1], TAG)
+        self.assertIn("https://github.com/ggml-org/llama.cpp/commit/" + "a" * 40, "\n".join(args))
+        self.assertTrue(all("dist/" + name in args for name in FILES))
+
+    def test_rejects_prerelease_publication(self):
+        result, args = self.invoke_release(prerelease=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Only stable releases can be published", result.stderr)
+        self.assertIsNone(args)
 
     def test_resumes_only_a_managed_draft(self):
         draft = {"draft": True, "author": {"login": "github-actions[bot]"},
                  "name": f"llama.cpp {TAG} (Windows x64)",
                  "body": f"CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp {TAG}](https://example.com)."}
-        result, args = self.invoke_release(resume=True, prerelease=True, draft=draft)
+        result, args = self.invoke_release(resume=True, draft=draft)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(args[:3], ["release", "upload", TAG])
         self.assertTrue(all("dist/" + name in args for name in FILES))
         self.assertIn("--clobber", args)
         self.assertEqual(args[args.index("edit") - 1:args.index("edit") + 5],
                          ["release", "edit", TAG, "--title", TAG, "--notes"])
-        self.assertEqual(args[-2:], ["--draft=false", "--prerelease=true"])
+        self.assertEqual(args[-2:], ["--draft=false", "--prerelease=false"])
         draft["author"]["login"] = "someone-else"
         result, args = self.invoke_release(resume=True, draft=draft)
         self.assertNotEqual(result.returncode, 0)

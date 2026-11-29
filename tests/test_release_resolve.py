@@ -45,7 +45,7 @@ gh() {
 
 
 class ReleaseResolveTests(unittest.TestCase):
-    def resolve(self, own, event, requested="", upstream=()):
+    def resolve(self, own, event, requested="", upstream=(), requested_prerelease=False, error=None):
         env = os.environ.copy()
         env.update(
             GITHUB_REPOSITORY="example/repo", GITHUB_OUTPUT="output.txt",
@@ -53,7 +53,7 @@ class ReleaseResolveTests(unittest.TestCase):
             TEST_BASELINE="2026-11-26T09:16:47Z",
             TEST_LATEST=json.dumps({"tag_name": "v1.1.0", "prerelease": False,
                                     "published_at": "2026-11-26T09:16:47Z"}),
-            TEST_REQUESTED=json.dumps({"tag_name": "b12816", "prerelease": True,
+            TEST_REQUESTED=json.dumps({"tag_name": requested, "draft": False, "prerelease": requested_prerelease,
                                        "published_at": "2026-11-27T12:00:00Z"}),
             TEST_UPSTREAM="\n".join(json.dumps(item) for item in upstream),
         )
@@ -63,6 +63,11 @@ class ReleaseResolveTests(unittest.TestCase):
             (root / "resolve.sh").write_text(FAKE_GH + "\n" + resolve_script(), encoding="utf-8")
             result = subprocess.run([bash_path(), "resolve.sh"], cwd=root, env=env,
                                     capture_output=True, text=True, check=False)
+            if error:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertFalse((root / "output.txt").exists())
+                return
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             outputs = dict(line.split("=", 1) for line in (root / "output.txt").read_text().splitlines())
             return json.loads(outputs["tags"]), outputs["build"]
@@ -74,18 +79,25 @@ class ReleaseResolveTests(unittest.TestCase):
     def test_manual_run_resolves_latest_or_explicit_tag(self):
         tags, build = self.resolve([], "workflow_dispatch")
         self.assertEqual(([item["tag"] for item in tags], build), (["v1.1.0"], "true"))
-        tags, build = self.resolve([], "workflow_dispatch", requested="b12816")
-        self.assertEqual(([item["tag"] for item in tags], build), (["b12816"], "true"))
-        self.assertTrue(tags[0]["prerelease"])
+        tags, build = self.resolve([], "workflow_dispatch", requested="v1.1.1")
+        self.assertEqual(([item["tag"] for item in tags], build), (["v1.1.1"], "true"))
+        self.assertFalse(tags[0]["prerelease"])
         self.assertEqual(tags[0]["commit"], "0" * 39 + "1")
 
+    def test_manual_run_rejects_prereleases(self):
+        self.resolve([], "workflow_dispatch", requested="b12816", error="Expected a stable release tag")
+        self.resolve([], "workflow_dispatch", requested="v1.2.0", requested_prerelease=True,
+                     error="must be a published stable release")
+
     def test_schedule_excludes_published_and_limits_oldest_first(self):
-        own = [{"draft": False, "tag_name": "v1.1.0"}, {"draft": False, "tag_name": "b12805"}]
-        upstream = [{"tag": f"b{12800 + i}", "prerelease": True,
+        own = [{"draft": False, "tag_name": "v1.1.0"}, {"draft": False, "tag_name": "v1.2.5"}]
+        upstream = [{"tag": f"v1.2.{i}", "prerelease": False,
                      "published_at": f"2026-11-27T12:00:{i:02}Z"} for i in reversed(range(25))]
+        upstream += [{"tag": "b12816", "prerelease": True, "published_at": "2026-11-27T12:00:00Z"},
+                     {"tag": "v9.9.9", "prerelease": True, "published_at": "2026-11-27T12:00:00Z"}]
         tags, build = self.resolve(own, "schedule", upstream=upstream)
         self.assertEqual(build, "true")
-        self.assertEqual([item["tag"] for item in tags], [f"b{12800 + i}" for i in range(21) if i != 5])
+        self.assertEqual([item["tag"] for item in tags], [f"v1.2.{i}" for i in range(21) if i != 5])
 
     def test_schedule_retries_managed_drafts_but_not_other_drafts(self):
         def draft(tag, author):
@@ -93,12 +105,12 @@ class ReleaseResolveTests(unittest.TestCase):
                     "name": f"llama.cpp {tag} (Windows x64)",
                     "body": f"CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp {tag}](https://example.com)."}
         own = [{"draft": False, "tag_name": "v1.1.0"},
-               draft("b12816", "github-actions[bot]"), draft("b12817", "someone-else")]
-        upstream = [{"tag": tag, "prerelease": True, "published_at": "2026-11-27T12:00:00Z"}
-                    for tag in ("b12816", "b12817")]
+               draft("v1.1.1", "github-actions[bot]"), draft("v1.1.2", "someone-else")]
+        upstream = [{"tag": tag, "prerelease": False, "published_at": "2026-11-27T12:00:00Z"}
+                    for tag in ("v1.1.1", "v1.1.2")]
         tags, build = self.resolve(own, "schedule", upstream=upstream)
         self.assertEqual(build, "true")
-        self.assertEqual([item["tag"] for item in tags], ["b12816"])
+        self.assertEqual([item["tag"] for item in tags], ["v1.1.1"])
         self.assertTrue(tags[0]["resume_draft"])
 
     def test_first_managed_stable_draft_is_retried(self):
