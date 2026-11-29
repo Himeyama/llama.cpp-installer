@@ -37,6 +37,7 @@ gh() {
     if [[ "${3:-}" == --jq ]]; then printf '%s\n' "$TEST_BASELINE"; else printf '%s\n' "$TEST_REQUESTED"; fi
     return 0
   fi
+  if [[ "$2" == repos/ggml-org/llama.cpp/commits/* ]]; then printf '%040d\n' 1; return 0; fi
   echo "Unexpected gh invocation: $*" >&2
   return 3
 }
@@ -76,6 +77,7 @@ class ReleaseResolveTests(unittest.TestCase):
         tags, build = self.resolve([], "workflow_dispatch", requested="b12816")
         self.assertEqual(([item["tag"] for item in tags], build), (["b12816"], "true"))
         self.assertTrue(tags[0]["prerelease"])
+        self.assertEqual(tags[0]["commit"], "0" * 39 + "1")
 
     def test_schedule_excludes_published_and_limits_oldest_first(self):
         own = [{"draft": False, "tag_name": "v1.1.0"}, {"draft": False, "tag_name": "b12805"}]

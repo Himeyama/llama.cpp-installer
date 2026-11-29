@@ -61,7 +61,7 @@ class ReleaseGateTests(unittest.TestCase):
             env = os.environ.copy()
             env.update(RELEASE_TAG=TAG, IS_PRERELEASE=str(prerelease).lower(),
                        RESUME_DRAFT=str(resume).lower(), TEST_DRAFT=json.dumps(draft),
-                       GITHUB_SHA="abc123", GH_REPO="example/repo")
+                       UPSTREAM_COMMIT="a" * 40, GITHUB_SHA="abc123", GH_REPO="example/repo")
             fake_gh = r'''
 if [[ -n "${LLAMA_TEST_JQ_DIR:-}" ]]; then
   export PATH="$(cygpath -u "$LLAMA_TEST_JQ_DIR"):$PATH"
@@ -100,6 +100,7 @@ gh() {
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(args[:3], ["release", "create", TAG])
                 self.assertEqual(args[args.index("--title") + 1], TAG)
+                self.assertIn("https://github.com/ggml-org/llama.cpp/commit/" + "a" * 40, "\n".join(args))
                 self.assertTrue(all("dist/" + name in args for name in FILES))
                 self.assertEqual("--prerelease" in args, prerelease)
 
@@ -112,8 +113,9 @@ gh() {
         self.assertEqual(args[:3], ["release", "upload", TAG])
         self.assertTrue(all("dist/" + name in args for name in FILES))
         self.assertIn("--clobber", args)
-        self.assertEqual(args[-7:], ["release", "edit", TAG, "--title",
-                                     TAG, "--draft=false", "--prerelease=true"])
+        self.assertEqual(args[args.index("edit") - 1:args.index("edit") + 5],
+                         ["release", "edit", TAG, "--title", TAG, "--notes"])
+        self.assertEqual(args[-2:], ["--draft=false", "--prerelease=true"])
         draft["author"]["login"] = "someone-else"
         result, args = self.invoke_release(resume=True, draft=draft)
         self.assertNotEqual(result.returncode, 0)

@@ -47,7 +47,7 @@ jobs:
             baseline_tag=$(jq -r '
               def managed: . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
                 ($r.name == $r.tag_name or ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)"))) and
-                (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
+                (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
               .[] | select(.draft == false or managed) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$own" | sort -V | head -n 1)
             if [[ -z "$baseline_tag" ]]; then
               # Bootstrap at the latest stable release without rebuilding historical releases.
@@ -63,10 +63,16 @@ jobs:
           tags=$(jq -cn --slurpfile candidates <(printf '%s\n' "$candidates") --slurpfile own <(printf '%s\n' "$own") '
             def managed($r): $r.draft == true and $r.author.login == "github-actions[bot]" and
               ($r.name == $r.tag_name or ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)"))) and
-              (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
+              (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
             [$candidates[0][] as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
               select($existing == null or managed($existing)) | $c + {resume_draft: ($existing != null)}] |
             sort_by(.published_at) | .[:20]')
+          tags=$(jq -c '.[]' <<< "$tags" | while IFS= read -r release; do
+            tag=$(jq -r '.tag' <<< "$release")
+            commit=$(gh api "repos/ggml-org/llama.cpp/commits/$tag" --jq '.sha')
+            [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+            jq -c --arg commit "$commit" '. + {commit: $commit}' <<< "$release"
+          done | jq -sc '.')
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
           if [[ "$tags" == '[]' ]]; then echo 'build=false' >> "$GITHUB_OUTPUT"; else echo 'build=true' >> "$GITHUB_OUTPUT"; fi
 
@@ -86,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ggml-org/llama.cpp
-          ref: ${{ matrix.release.tag }}
+          ref: ${{ matrix.release.commit }}
           path: llama.cpp
           persist-credentials: false
           fetch-depth: 0
@@ -190,7 +196,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ggml-org/llama.cpp
-          ref: ${{ matrix.release.tag }}
+          ref: ${{ matrix.release.commit }}
           path: llama.cpp
           persist-credentials: false
           fetch-depth: 0
@@ -315,7 +321,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ggml-org/llama.cpp
-          ref: ${{ matrix.release.tag }}
+          ref: ${{ matrix.release.commit }}
           path: llama.cpp
           persist-credentials: false
           fetch-depth: 0
@@ -489,6 +495,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ matrix.release.tag }}
+          UPSTREAM_COMMIT: ${{ matrix.release.commit }}
           IS_PRERELEASE: ${{ matrix.release.prerelease }}
           RESUME_DRAFT: ${{ matrix.release.resume_draft }}
         run: |
@@ -507,6 +514,12 @@ jobs:
             fi
             assets+=("dist/$file" "dist/$file.sha256")
           done
+          [[ "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          version_label='本家バージョン'
+          if [[ "$RELEASE_TAG" =~ ^b[0-9]+$ ]]; then version_label='本家ビルド番号'; fi
+          notes=$(printf '**%s** [%s](https://github.com/ggml-org/llama.cpp/releases/tag/%s)\n\n**本家コミット** [`%s`](https://github.com/ggml-org/llama.cpp/commit/%s)\n\n%s' \
+            "$version_label" "$RELEASE_TAG" "$RELEASE_TAG" "${UPSTREAM_COMMIT:0:12}" "$UPSTREAM_COMMIT" \
+            "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements.")
           flags=()
           if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
           if [[ "$RESUME_DRAFT" == 'true' ]]; then
@@ -515,9 +528,9 @@ jobs:
             jq -e --arg tag "$RELEASE_TAG" '
               . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
               ($r.name == $tag or ($r.name | startswith("llama.cpp ") and endswith(" " + $tag + " (Windows x64)"))) and
-              (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
+              (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --draft=false "--prerelease=$IS_PRERELEASE"
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes" --draft=false "--prerelease=$IS_PRERELEASE"
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "$notes" "${flags[@]}"
           fi
