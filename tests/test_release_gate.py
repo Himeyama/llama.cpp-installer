@@ -99,6 +99,7 @@ gh() {
                 result, args = self.invoke_release(prerelease=prerelease)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(args[:3], ["release", "create", TAG])
+                self.assertEqual(args[args.index("--title") + 1], TAG)
                 self.assertTrue(all("dist/" + name in args for name in FILES))
                 self.assertEqual("--prerelease" in args, prerelease)
 
@@ -112,7 +113,7 @@ gh() {
         self.assertTrue(all("dist/" + name in args for name in FILES))
         self.assertIn("--clobber", args)
         self.assertEqual(args[-7:], ["release", "edit", TAG, "--title",
-                                     f"llama.cpp {TAG} (Windows x64)", "--draft=false", "--prerelease=true"])
+                                     TAG, "--draft=false", "--prerelease=true"])
         draft["author"]["login"] = "someone-else"
         result, args = self.invoke_release(resume=True, draft=draft)
         self.assertNotEqual(result.returncode, 0)

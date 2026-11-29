@@ -46,7 +46,7 @@ jobs:
             # Compare upstream publication timestamps; release tags are not all numeric.
             baseline_tag=$(jq -r '
               def managed: . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
-                ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)")) and
+                ($r.name == $r.tag_name or ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)"))) and
                 (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
               .[] | select(.draft == false or managed) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$own" | sort -V | head -n 1)
             if [[ -z "$baseline_tag" ]]; then
@@ -62,7 +62,7 @@ jobs:
           # Process oldest first, with a bounded matrix; failures remain eligible next time.
           tags=$(jq -cn --slurpfile candidates <(printf '%s\n' "$candidates") --slurpfile own <(printf '%s\n' "$own") '
             def managed($r): $r.draft == true and $r.author.login == "github-actions[bot]" and
-              ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)")) and
+              ($r.name == $r.tag_name or ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)"))) and
               (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
             [$candidates[0][] as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
               select($existing == null or managed($existing)) | $c + {resume_draft: ($existing != null)}] |
@@ -507,10 +507,6 @@ jobs:
             fi
             assets+=("dist/$file" "dist/$file.sha256")
           done
-          title="llama.cpp $RELEASE_TAG (Windows x64)"
-          if [[ "$RELEASE_TAG" =~ ^b[0-9]+$ ]]; then
-            title="llama.cpp 開発ビルド $RELEASE_TAG (Windows x64)"
-          fi
           flags=()
           if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
           if [[ "$RESUME_DRAFT" == 'true' ]]; then
@@ -518,10 +514,10 @@ jobs:
             draft=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG")
             jq -e --arg tag "$RELEASE_TAG" '
               . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
-              ($r.name | startswith("llama.cpp ") and endswith(" " + $tag + " (Windows x64)")) and
+              ($r.name == $tag or ($r.name | startswith("llama.cpp ") and endswith(" " + $tag + " (Windows x64)"))) and
               (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "$title" --draft=false "--prerelease=$IS_PRERELEASE"
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --draft=false "--prerelease=$IS_PRERELEASE"
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$title" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
           fi
