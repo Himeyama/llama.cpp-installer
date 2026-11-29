@@ -17,10 +17,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141148581807/logs" > "$RUNNER_TEMP/rocm.log"
+          gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/141158115573/logs" > "$RUNNER_TEMP/rocm.log"
           python3 - "$RUNNER_TEMP/rocm.log" <<'PYCODE'
           import collections, os, re, sys
-          tail = collections.deque(maxlen=90)
+          tail = collections.deque(maxlen=25)
+          progress = collections.deque(maxlen=12)
           warning = 0
           errors = []
           ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -28,6 +29,7 @@ jobs:
               for raw in f:
                   line = ansi.sub('', raw).rstrip().replace('::', ': :')
                   tail.append(line[:1000])
+                  if re.search(r"\[\d+/\d+\]", line): progress.append(line[:350])
                   if re.search(r"warning:.*\[-Wignored-attributes\]", line): warning += 1
                   if re.search(r'error|failed|exception|ninja:|killed', line, re.I) and len(errors) < 30:
                       errors.append(line[:1000])
@@ -35,6 +37,8 @@ jobs:
           print('ignored-attributes warning lines:', warning)
           print('ERROR MATCHES')
           print('\n'.join(errors))
+          print('LATEST NINJA PROGRESS')
+          print('\n'.join(progress))
           print('LAST LINES')
           print('\n'.join(tail))
           PYCODE
