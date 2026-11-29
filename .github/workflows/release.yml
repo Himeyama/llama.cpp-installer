@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          own=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s 'add // []')
+          own=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, name, body, author: {login: .author.login}}' | jq -s '.')
           if [[ -n "$REQUESTED_TAG" ]]; then
             [[ "$REQUESTED_TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|b[0-9]+)$ ]] || { echo 'Expected a release tag such as v1.1.0 or b1234' >&2; exit 1; }
             release=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$REQUESTED_TAG")
@@ -46,7 +46,7 @@ jobs:
             # Compare upstream publication timestamps; release tags are not all numeric.
             baseline_tag=$(jq -r '
               def managed: . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
-                $r.name == ("llama.cpp " + $r.tag_name + " (Windows x64)") and
+                ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)")) and
                 (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
               .[] | select(.draft == false or managed) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$own" | sort -V | head -n 1)
             if [[ -z "$baseline_tag" ]]; then
@@ -60,11 +60,11 @@ jobs:
             fi
           fi
           # Process oldest first, with a bounded matrix; failures remain eligible next time.
-          tags=$(jq -cn --argjson candidates "$candidates" --argjson own "$own" '
+          tags=$(jq -cn --slurpfile candidates <(printf '%s\n' "$candidates") --slurpfile own <(printf '%s\n' "$own") '
             def managed($r): $r.draft == true and $r.author.login == "github-actions[bot]" and
-              $r.name == ("llama.cpp " + $r.tag_name + " (Windows x64)") and
+              ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)")) and
               (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
-            [$candidates[] as $c | ([$own[] | select(.tag_name == $c.tag)] | first) as $existing |
+            [$candidates[0][] as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
               select($existing == null or managed($existing)) | $c + {resume_draft: ($existing != null)}] |
             sort_by(.published_at) | .[:20]')
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
@@ -141,6 +141,7 @@ jobs:
         with:
           name: llama-${{ matrix.release.tag }}-cpu-binaries
           path: llama.cpp/build/bin/Release/*
+          retention-days: 7
           if-no-files-found: error
       - name: Build HSIS CLI
         if: steps.cache-hsis.outputs.cache-hit != 'true'
@@ -169,6 +170,7 @@ jobs:
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-cpu
           path: installer/dist/*
+          retention-days: 7
           if-no-files-found: error
 
   gpu:
@@ -291,6 +293,7 @@ jobs:
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-${{ matrix.backend }}
           path: installer/dist/*
+          retention-days: 7
           if-no-files-found: error
 
   rocm:
@@ -461,6 +464,7 @@ jobs:
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-rocm
           path: installer/dist/*
+          retention-days: 7
           if-no-files-found: error
 
   publish:
@@ -503,6 +507,17 @@ jobs:
             fi
             assets+=("dist/$file" "dist/$file.sha256")
           done
+          title="llama.cpp $RELEASE_TAG (Windows x64)"
+          if [[ "$RELEASE_TAG" =~ ^b[0-9]+$ ]]; then
+            title="llama.cpp 開発ビルド $RELEASE_TAG (Windows x64)"
+            stable=$(gh api repos/ggml-org/llama.cpp/releases/latest --jq '.tag_name') || stable=
+            if [[ "$stable" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              relation=$(gh api "repos/ggml-org/llama.cpp/compare/$stable...${RELEASE_TAG}?per_page=1" --jq '.status') || relation=
+              if [[ "$relation" == 'ahead' || "$relation" == 'identical' ]]; then
+                title="llama.cpp $stable 以降の開発ビルド $RELEASE_TAG (Windows x64)"
+              fi
+            fi
+          fi
           flags=()
           if [[ "$IS_PRERELEASE" == 'true' ]]; then flags+=(--prerelease); fi
           if [[ "$RESUME_DRAFT" == 'true' ]]; then
@@ -510,10 +525,10 @@ jobs:
             draft=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG")
             jq -e --arg tag "$RELEASE_TAG" '
               . as $r | $r.draft == true and $r.author.login == "github-actions[bot]" and
-              $r.name == ("llama.cpp " + $tag + " (Windows x64)") and
+              ($r.name | startswith("llama.cpp ") and endswith(" " + $tag + " (Windows x64)")) and
               (($r.body // "") | startswith("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --draft=false "--prerelease=$IS_PRERELEASE"
+            gh release edit "$RELEASE_TAG" --title "$title" --draft=false "--prerelease=$IS_PRERELEASE"
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "llama.cpp $RELEASE_TAG (Windows x64)" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$title" --notes "CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp $RELEASE_TAG](https://github.com/ggml-org/llama.cpp/releases/tag/$RELEASE_TAG) with HSIS v0.11.2. See the README for runtime requirements." "${flags[@]}"
           fi

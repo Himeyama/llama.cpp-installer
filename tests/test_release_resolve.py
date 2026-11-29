@@ -30,7 +30,7 @@ if [[ -n "${LLAMA_TEST_JQ_DIR:-}" ]]; then
 fi
 gh() {
   if [[ "$1" != api ]]; then return 2; fi
-  if [[ "$2" == --paginate && "$3" == "repos/example/repo/releases?per_page=100" ]]; then printf '%s\n' "$TEST_OWN"; return 0; fi
+  if [[ "$2" == --paginate && "$3" == "repos/example/repo/releases?per_page=100" ]]; then jq -c '.[]' <<< "$TEST_OWN"; return 0; fi
   if [[ "$2" == --paginate && "$3" == "repos/ggml-org/llama.cpp/releases?per_page=100" ]]; then printf '%s\n' "$TEST_UPSTREAM"; return 0; fi
   if [[ "$2" == "repos/ggml-org/llama.cpp/releases/latest" ]]; then printf '%s\n' "$TEST_LATEST"; return 0; fi
   if [[ "$2" == repos/ggml-org/llama.cpp/releases/tags/* ]]; then
