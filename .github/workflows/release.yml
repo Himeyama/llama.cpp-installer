@@ -114,6 +114,19 @@ jobs:
         if: steps.cache-hsis.outputs.cache-hit != 'true'
         with:
           dotnet-version: 9.0.x
+      # The Windows runner does not necessarily provide unzip, which ccache-action uses.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $version = '4.13.6'
+          $archive = Join-Path $env:RUNNER_TEMP 'ccache.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'ccache-install'
+          curl.exe --fail --location --output $archive "https://github.com/ccache/ccache/releases/download/v$version/ccache-$version-windows-x86_64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'ccache download failed' }
+          Expand-Archive -Path $archive -DestinationPath $destination
+          $exe = @(Get-ChildItem $destination -Filter ccache.exe -File -Recurse)
+          if ($exe.Count -ne 1) { throw 'Expected exactly one ccache.exe' }
+          $exe[0].DirectoryName >> $env:GITHUB_PATH
       - name: Configure compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
@@ -239,6 +252,19 @@ jobs:
         with:
           cuda_version: '12.4'
           cuda_arch: x64
+      # The Windows runner does not necessarily provide unzip, which ccache-action uses.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $version = '4.13.6'
+          $archive = Join-Path $env:RUNNER_TEMP 'ccache.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'ccache-install'
+          curl.exe --fail --location --output $archive "https://github.com/ccache/ccache/releases/download/v$version/ccache-$version-windows-x86_64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'ccache download failed' }
+          Expand-Archive -Path $archive -DestinationPath $destination
+          $exe = @(Get-ChildItem $destination -Filter ccache.exe -File -Recurse)
+          if ($exe.Count -ne 1) { throw 'Expected exactly one ccache.exe' }
+          $exe[0].DirectoryName >> $env:GITHUB_PATH
       - name: Configure compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
@@ -347,6 +373,19 @@ jobs:
         uses: ./llama.cpp/.github/actions/windows-setup-rocm
         with:
           version: ${{ env.ROCM_VERSION }}
+      # The Windows runner does not necessarily provide unzip, which ccache-action uses.
+      - name: Install ccache
+        shell: pwsh
+        run: |
+          $version = '4.13.6'
+          $archive = Join-Path $env:RUNNER_TEMP 'ccache.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'ccache-install'
+          curl.exe --fail --location --output $archive "https://github.com/ccache/ccache/releases/download/v$version/ccache-$version-windows-x86_64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'ccache download failed' }
+          Expand-Archive -Path $archive -DestinationPath $destination
+          $exe = @(Get-ChildItem $destination -Filter ccache.exe -File -Recurse)
+          if ($exe.Count -ne 1) { throw 'Expected exactly one ccache.exe' }
+          $exe[0].DirectoryName >> $env:GITHUB_PATH
       - name: Configure ROCm compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
