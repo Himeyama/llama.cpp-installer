@@ -5,6 +5,8 @@ on:
   push:
     paths:
       - .github/workflows/release.yml
+      - .github/actions/configure-rocm/**
+      - scripts/rocm_objects.py
       - .github/workflows/test-release-automation.yml
       - tests/**
 

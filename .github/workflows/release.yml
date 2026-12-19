@@ -14,8 +14,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: llama-installer-release
+  group: llama-installer-release-${{ github.ref }}
   cancel-in-progress: false
+
+env:
+  ROCM_VERSION: '10.0.0'
+  ROCM_GPU_TARGETS: 'gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201'
 
 jobs:
   resolve:
@@ -33,6 +37,7 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIEW: ${{ github.ref_name != github.event.repository.default_branch }}
           REQUESTED_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
@@ -40,6 +45,7 @@ jobs:
           own=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, name, body, author: {login: .author.login}}' | jq -s '.')
           if [[ -n "$REQUESTED_TAG" ]]; then
             [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable release tag such as v1.1.0' >&2; exit 1; }
+            if [[ "${PREVIEW:-false}" == true ]]; then own='[]'; fi
             release=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$REQUESTED_TAG")
             jq -e --arg tag "$REQUESTED_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' <<< "$release" >/dev/null ||
               { echo 'The requested upstream release must be a published stable release' >&2; exit 1; }
@@ -98,18 +104,20 @@ jobs:
           path: llama.cpp
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: Himeyama/hsis
-          ref: v0.11.2
-          path: hsis
-          persist-credentials: false
+          filter: blob:none
       - name: Cache HSIS CLI
         id: cache-hsis
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/hsis-cli
           key: hsis-cli-v0.11.2-win-x64
+      - uses: actions/checkout@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
+        with:
+          repository: Himeyama/hsis
+          ref: v0.11.2
+          path: hsis
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         if: steps.cache-hsis.outputs.cache-hit != 'true'
         with:
@@ -130,9 +138,7 @@ jobs:
       - name: Configure compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
-          key: windows-cpu-${{ matrix.release.tag }}-x64
-          restore-keys: |
-            windows-cpu-x64
+          key: windows-cpu-x64
           evict-old-files: 1d
           max-size: 1G
       - uses: ilammy/msvc-dev-cmd@v1
@@ -142,7 +148,7 @@ jobs:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
-          cmake -S llama.cpp -B llama.cpp/build -G "Ninja Multi-Config" -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
+          cmake -S llama.cpp -B llama.cpp/build -G "Ninja Multi-Config" -DCMAKE_CONFIGURATION_TYPES=Release -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DLLAMA_BUILD_BORINGSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
           cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
@@ -190,6 +196,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-cpu
+          compression-level: 0
           path: installer/dist/*
           retention-days: 7
           if-no-files-found: error
@@ -215,18 +222,20 @@ jobs:
           path: llama.cpp
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: Himeyama/hsis
-          ref: v0.11.2
-          path: hsis
-          persist-credentials: false
+          filter: blob:none
       - name: Cache HSIS CLI
         id: cache-hsis
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/hsis-cli
           key: hsis-cli-v0.11.2-win-x64
+      - uses: actions/checkout@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
+        with:
+          repository: Himeyama/hsis
+          ref: v0.11.2
+          path: hsis
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         if: steps.cache-hsis.outputs.cache-hit != 'true'
         with:
@@ -268,9 +277,7 @@ jobs:
       - name: Configure compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
-          key: windows-${{ matrix.backend }}-${{ matrix.release.tag }}-x64
-          restore-keys: |
-            windows-${{ matrix.backend }}-x64
+          key: windows-${{ matrix.backend }}-x64
           evict-old-files: 1d
           max-size: 1G
       - uses: ilammy/msvc-dev-cmd@v1
@@ -282,7 +289,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CMAKE_CUDA_COMPILER_LAUNCHER: ccache
         run: |
-          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-G', 'Ninja Multi-Config', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
+          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-G', 'Ninja Multi-Config', '-DCMAKE_CONFIGURATION_TYPES=Release', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
           if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-DGGML_VULKAN=ON') }
           if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
           & cmake @cmakeArgs
@@ -326,22 +333,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-${{ matrix.backend }}
+          compression-level: 0
           path: installer/dist/*
           retention-days: 7
           if-no-files-found: error
 
-  rocm:
-    needs: [resolve, build]
+  rocm-objects:
+    needs: resolve
     if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         release: ${{ fromJSON(needs.resolve.outputs.tags) }}
-    env:
-      ROCM_VERSION: '10.0.0'
-      ROCM_GPU_TARGETS: 'gfx1010;gfx1011;gfx1012;gfx1030;gfx1031;gfx1032;gfx1033;gfx1034;gfx1035;gfx1036;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1152;gfx1153;gfx1200;gfx1201'
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -353,26 +359,7 @@ jobs:
           path: llama.cpp
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/checkout@v4
-        with:
-          repository: Himeyama/hsis
-          ref: v0.11.2
-          path: hsis
-          persist-credentials: false
-      - name: Cache HSIS CLI
-        id: cache-hsis
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/hsis-cli
-          key: hsis-cli-v0.11.2-win-x64
-      - uses: actions/setup-dotnet@v4
-        if: steps.cache-hsis.outputs.cache-hit != 'true'
-        with:
-          dotnet-version: 9.0.x
-      - name: Install ROCm
-        uses: ./llama.cpp/.github/actions/windows-setup-rocm
-        with:
-          version: ${{ env.ROCM_VERSION }}
+          filter: blob:none
       # The Windows runner does not necessarily provide unzip, which ccache-action uses.
       - name: Install ccache
         shell: pwsh
@@ -389,7 +376,7 @@ jobs:
       - name: Configure ROCm compilation cache
         uses: ggml-org/ccache-action@v1.2.24
         with:
-          key: windows-rocm-10.0.0-x64
+          key: windows-rocm-10.0.0-x64-${{ matrix.shard }}
           evict-old-files: 1d
           max-size: 1G
       - name: Tune ROCm cache
@@ -397,34 +384,77 @@ jobs:
         run: |
           ccache --set-config=depend_mode=true
           if ($LASTEXITCODE -ne 0) { throw 'ccache configuration failed' }
-      - name: Set up ROCm environment
+      - uses: ./installer/.github/actions/configure-rocm
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CMAKE_HIP_COMPILER_LAUNCHER: ccache
+      - name: Compile ROCm objects
         shell: pwsh
-        run: |
-          & C:\TheRock\build\.venv\Scripts\Activate.ps1
-          rocm-sdk init
-          if ($LASTEXITCODE -ne 0) { throw 'rocm-sdk init failed' }
-          $root = (rocm-sdk path --root).Trim()
-          $bin = (rocm-sdk path --bin).Trim()
-          if (!$root -or !$bin) { throw 'ROCm SDK paths missing' }
-          "HIP_PATH=$root" >> $env:GITHUB_ENV
-          "CMAKE_PREFIX_PATH=$root" >> $env:GITHUB_ENV
-          "HIP_DEVICE_LIB_PATH=$root\lib\llvm\amdgcn\bitcode" >> $env:GITHUB_ENV
-          'HIP_PLATFORM=amd' >> $env:GITHUB_ENV
-          "LLVM_PATH=$root\lib\llvm" >> $env:GITHUB_ENV
-          $bin >> $env:GITHUB_PATH
-          'C:\TheRock\build\.venv\Scripts' >> $env:GITHUB_PATH
-      - uses: ilammy/msvc-dev-cmd@v1
+        run: python installer/scripts/rocm_objects.py compile ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-${{ matrix.release.tag }}-hip-${{ matrix.shard }}
+          path: hip-objects/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+  rocm:
+    needs: [resolve, build, rocm-objects]
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: installer
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ matrix.release.commit }}
+          path: llama.cpp
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Cache HSIS CLI
+        id: cache-hsis
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hsis-cli
+          key: hsis-cli-v0.11.2-win-x64
+      - uses: actions/checkout@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
+        with:
+          repository: Himeyama/hsis
+          ref: v0.11.2
+          path: hsis
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        if: steps.cache-hsis.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: 9.0.x
+      - uses: ./installer/.github/actions/configure-rocm
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: llama-${{ matrix.release.tag }}-hip-*
+          path: hip-objects
+          merge-multiple: true
+      - name: Verify ROCm objects
+        shell: pwsh
+        run: python installer/scripts/rocm_objects.py assemble
       - name: Download CPU binaries for ROCm package
         uses: actions/download-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-cpu-binaries
           path: rocm-payload/app
-      - name: Build llama.cpp ROCm variant
+      - name: Link ROCm backend and collect runtime
         shell: pwsh
         run: |
-          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON', '-G', 'Ninja Multi-Config', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU=OFF', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types', '-DCMAKE_CXX_FLAGS=-Wno-ignored-attributes', '-DCMAKE_HIP_FLAGS=-Wno-ignored-attributes', "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", "-DAMDGPU_TARGETS=$env:ROCM_GPU_TARGETS")
-          & cmake @cmakeArgs
-          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
           cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS --target ggml-hip
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
           $dir = 'llama.cpp/build/bin/Release'
@@ -510,6 +540,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-win-x64-rocm
+          compression-level: 0
           path: installer/dist/*
           retention-days: 7
           if-no-files-found: error

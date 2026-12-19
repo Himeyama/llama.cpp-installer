@@ -1,0 +1,32 @@
+name: Configure ROCm
+description: Prepare the same Release build graph for compilation and linking
+runs:
+  using: composite
+  steps:
+    - name: Install ROCm
+      uses: ./llama.cpp/.github/actions/windows-setup-rocm
+      with:
+        version: ${{ env.ROCM_VERSION }}
+    - name: Set up ROCm environment
+      shell: pwsh
+      run: |
+        & C:\TheRock\build\.venv\Scripts\Activate.ps1
+        rocm-sdk init
+        if ($LASTEXITCODE -ne 0) { throw 'rocm-sdk init failed' }
+        $root = (rocm-sdk path --root).Trim()
+        $bin = (rocm-sdk path --bin).Trim()
+        if (!$root -or !$bin) { throw 'ROCm SDK paths missing' }
+        "HIP_PATH=$root" >> $env:GITHUB_ENV
+        "CMAKE_PREFIX_PATH=$root" >> $env:GITHUB_ENV
+        "HIP_DEVICE_LIB_PATH=$root\lib\llvm\amdgcn\bitcode" >> $env:GITHUB_ENV
+        'HIP_PLATFORM=amd' >> $env:GITHUB_ENV
+        "LLVM_PATH=$root\lib\llvm" >> $env:GITHUB_ENV
+        $bin >> $env:GITHUB_PATH
+        'C:\TheRock\build\.venv\Scripts' >> $env:GITHUB_PATH
+    - uses: ilammy/msvc-dev-cmd@v1
+    - name: Configure ggml-hip
+      shell: pwsh
+      run: |
+        $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON', '-G', 'Ninja Multi-Config', '-DCMAKE_CONFIGURATION_TYPES=Release', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU=OFF', '-DGGML_HIP=ON', "-DCMAKE_C_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DCMAKE_CXX_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang++.exe", '-DCMAKE_C_FLAGS=-Wno-error=incompatible-pointer-types', '-DCMAKE_CXX_FLAGS=-Wno-ignored-attributes', '-DCMAKE_HIP_FLAGS=-Wno-ignored-attributes', "-DCMAKE_HIP_COMPILER=$env:HIP_PATH/lib/llvm/bin/clang.exe", "-DHIP_PATH=$env:HIP_PATH", "-DAMDGPU_TARGETS=$env:ROCM_GPU_TARGETS")
+        & cmake @cmakeArgs
+        if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
