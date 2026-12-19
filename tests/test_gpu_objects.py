@@ -6,13 +6,13 @@ import sys
 import tempfile
 import unittest
 
-from scripts.rocm_objects import distribute
+from scripts.gpu_objects import distribute
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/rocm_objects.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/gpu_objects.py"
 
 
-class RocmObjects(unittest.TestCase):
+class GpuObjects(unittest.TestCase):
     def test_hip_rules(self):
         graph = "".join(
             f"build hip/{i}.cu.obj: HIP_COMPILER__ggml-hip_unscanned_Release {i}.cu\n"
@@ -20,6 +20,8 @@ class RocmObjects(unittest.TestCase):
         )
         graph += "build base.obj: CXX_COMPILER__ggml-base_Release base.cpp\n"
         self.assertEqual([len(s) for s in distribute(graph)], [3, 2, 2, 2])
+        cuda = graph.replace("HIP_COMPILER__ggml-hip", "CUDA_COMPILER__ggml-cuda")
+        self.assertEqual(distribute(cuda + graph, "cuda"), distribute(graph))
         with self.assertRaises(ValueError):
             distribute("")
 
@@ -27,6 +29,11 @@ class RocmObjects(unittest.TestCase):
                          and (os.name != "nt" or shutil.which("cl")),
                          "Requires CMake, Ninja and a C compiler")
     def test_fresh_link_without_recompilation(self):
+        for backend in ("cuda", "hip"):
+            with self.subTest(backend=backend):
+                self.check_link(backend)
+
+    def check_link(self, backend):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src = root / "llama.cpp"
@@ -36,7 +43,7 @@ class RocmObjects(unittest.TestCase):
                 (src / name).write_text(f"int part{i}(void) {{ return {i}; }}\n")
             (src / "CMakeLists.txt").write_text(
                 "cmake_minimum_required(VERSION 3.20)\nproject(test C)\n"
-                f"add_library(ggml-hip STATIC {' '.join(files)})\n"
+                f"add_library(ggml-{backend} STATIC {' '.join(files)})\n"
             )
 
             def run(*args, check=True):
@@ -49,15 +56,15 @@ class RocmObjects(unittest.TestCase):
 
             configure()
             for i in range(4):
-                run(sys.executable, SCRIPT, "compile", str(i))
+                run(sys.executable, SCRIPT, backend, "compile", str(i))
             shutil.rmtree(src / "build")
             configure()
-            missing = root / "hip-objects/0/manifest.json"
+            missing = root / f"{backend}-objects/0/manifest.json"
             data = missing.read_bytes()
             missing.unlink()
-            self.assertNotEqual(run(sys.executable, SCRIPT, "assemble", check=False).returncode, 0)
+            self.assertNotEqual(run(sys.executable, SCRIPT, backend, "assemble", check=False).returncode, 0)
             missing.write_bytes(data)
-            run(sys.executable, SCRIPT, "assemble")
+            run(sys.executable, SCRIPT, backend, "assemble")
             for name in files:
                 (src / name).write_text("#error unexpected recompilation\n")
-            run("cmake", "--build", src / "build", "--config", "Release", "--target", "ggml-hip")
+            run("cmake", "--build", src / "build", "--config", "Release", "--target", f"ggml-{backend}")

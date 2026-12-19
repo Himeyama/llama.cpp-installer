@@ -201,7 +201,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  gpu:
+  cuda-objects:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     runs-on: windows-2022
@@ -210,8 +210,45 @@ jobs:
       max-parallel: 4
       matrix:
         release: ${{ fromJSON(needs.resolve.outputs.tags) }}
-        backend: [vulkan, cuda]
+        shard: [0, 1, 2, 3]
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: installer
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ matrix.release.commit }}
+          path: llama.cpp
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./installer/.github/actions/configure-gpu
+        with:
+          backend: cuda
+          cache-suffix: -${{ matrix.shard }}
+      - name: Compile CUDA objects
+        shell: pwsh
+        run: python installer/scripts/gpu_objects.py cuda compile ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-${{ matrix.release.tag }}-cuda-objects-${{ matrix.shard }}
+          path: cuda-objects/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+  vulkan:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+        backend: [vulkan]
+    steps: &gpu-steps
       - uses: actions/checkout@v4
         with:
           path: installer
@@ -240,60 +277,24 @@ jobs:
         if: steps.cache-hsis.outputs.cache-hit != 'true'
         with:
           dotnet-version: 9.0.x
-      - name: Install Vulkan SDK
-        if: matrix.backend == 'vulkan'
-        shell: pwsh
-        run: |
-          $version = '1.4.357.0'
-          curl.exe --fail --location --output "$env:RUNNER_TEMP/vulkan.exe" "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Vulkan download failed' }
-          & "$env:RUNNER_TEMP/vulkan.exe" --accept-licenses --default-answer --confirm-command install
-          if ($LASTEXITCODE -ne 0) { throw 'Vulkan installation failed' }
-          "VULKAN_SDK=C:\VulkanSDK\$version" >> $env:GITHUB_ENV
-          "C:\VulkanSDK\$version\Bin" >> $env:GITHUB_PATH
-      - name: Fix CUDA archive extraction
+      - uses: ./installer/.github/actions/configure-gpu
+        with:
+          backend: ${{ matrix.backend }}
+      - uses: actions/download-artifact@v4
+        if: matrix.backend == 'cuda'
+        with:
+          pattern: llama-${{ matrix.release.tag }}-cuda-objects-*
+          path: cuda-objects
+          merge-multiple: true
+      - name: Verify CUDA objects
         if: matrix.backend == 'cuda'
         shell: pwsh
-        run: ./installer/scripts/patch-cuda-setup.ps1 -ActionPath ./llama.cpp/.github/actions/windows-setup-cuda/action.yml
-      - name: Install CUDA Toolkit
-        if: matrix.backend == 'cuda'
-        uses: ./llama.cpp/.github/actions/windows-setup-cuda
-        with:
-          cuda_version: '12.4'
-          cuda_arch: x64
-      # The Windows runner does not necessarily provide unzip, which ccache-action uses.
-      - name: Install ccache
-        shell: pwsh
-        run: |
-          $version = '4.13.6'
-          $archive = Join-Path $env:RUNNER_TEMP 'ccache.zip'
-          $destination = Join-Path $env:RUNNER_TEMP 'ccache-install'
-          curl.exe --fail --location --output $archive "https://github.com/ccache/ccache/releases/download/v$version/ccache-$version-windows-x86_64.zip"
-          if ($LASTEXITCODE -ne 0) { throw 'ccache download failed' }
-          Expand-Archive -Path $archive -DestinationPath $destination
-          $exe = @(Get-ChildItem $destination -Filter ccache.exe -File -Recurse)
-          if ($exe.Count -ne 1) { throw 'Expected exactly one ccache.exe' }
-          $exe[0].DirectoryName >> $env:GITHUB_PATH
-      - name: Configure compilation cache
-        uses: ggml-org/ccache-action@v1.2.24
-        with:
-          key: windows-${{ matrix.backend }}-x64
-          evict-old-files: 1d
-          max-size: 1G
-      - uses: ilammy/msvc-dev-cmd@v1
+        run: python installer/scripts/gpu_objects.py cuda assemble
       - name: Build llama.cpp GPU variant
         shell: pwsh
         env:
           BACKEND: ${{ matrix.backend }}
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
-          CMAKE_CUDA_COMPILER_LAUNCHER: ccache
         run: |
-          $cmakeArgs = @('-S', 'llama.cpp', '-B', 'llama.cpp/build', '-G', 'Ninja Multi-Config', '-DCMAKE_CONFIGURATION_TYPES=Release', '-DGGML_NATIVE=OFF', '-DLLAMA_BUILD_BORINGSSL=ON', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_SERVER=ON')
-          if ($env:BACKEND -eq 'vulkan') { $cmakeArgs += @('-DGGML_VULKAN=ON') }
-          if ($env:BACKEND -eq 'cuda') { $cmakeArgs += @('-DGGML_CUDA=ON', '-DGGML_CUDA_CCCL_VERSION=v3.4.3') }
-          & cmake @cmakeArgs
-          if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
           cmake --build llama.cpp/build --config Release --parallel $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { throw 'llama.cpp build failed' }
           $dir = 'llama.cpp/build/bin/Release'
@@ -337,6 +338,18 @@ jobs:
           path: installer/dist/*
           retention-days: 7
           if-no-files-found: error
+
+  cuda:
+    needs: [resolve, cuda-objects]
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        release: ${{ fromJSON(needs.resolve.outputs.tags) }}
+        backend: [cuda]
+    steps: *gpu-steps
 
   rocm-objects:
     needs: resolve
@@ -391,7 +404,7 @@ jobs:
           CMAKE_HIP_COMPILER_LAUNCHER: ccache
       - name: Compile ROCm objects
         shell: pwsh
-        run: python installer/scripts/rocm_objects.py compile ${{ matrix.shard }}
+        run: python installer/scripts/gpu_objects.py hip compile ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         with:
           name: llama-${{ matrix.release.tag }}-hip-${{ matrix.shard }}
@@ -446,7 +459,7 @@ jobs:
           merge-multiple: true
       - name: Verify ROCm objects
         shell: pwsh
-        run: python installer/scripts/rocm_objects.py assemble
+        run: python installer/scripts/gpu_objects.py hip assemble
       - name: Download CPU binaries for ROCm package
         uses: actions/download-artifact@v4
         with:
@@ -546,7 +559,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [resolve, build, gpu, rocm]
+    needs: [resolve, build, vulkan, cuda, rocm]
     if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' && github.ref_name == github.event.repository.default_branch }}
     permissions:
       contents: write

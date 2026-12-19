@@ -8,11 +8,11 @@ llama.cpp の Windows x64 CPU・CUDA 12.4・Vulkan・ROCm 10.0 版をソース�
 
 既定ブランチのワークフローは 6 時間ごとに本家のリリースを確認します。初回は最新の正式リリースをビルドします。以降は未公開の正式版を古い順に最大 20 件ずつ処理します。各リリースは CPU・CUDA・Vulkan・ROCm の 4 版がそろい、全ファイルの SHA-256 が一致した場合に公開します。別のリリースの失敗は成功分の公開を妨げず、未公開分は次回再試行します。GitHub のスケジュール実行には遅延や無効化があります。Actions の設定で workflow の書き込み権限と GitHub Releases の作成が許可されている必要があります。多数のリリースがある場合、Actions の使用量に注意してください。
 
-### ROCm の並列ビルド
+### CUDA・ROCm の並列ビルド
 
-各タグの `ggml-hip` のコンパイルをソースファイル単位で4分割し、最大4台の Windows ランナーで処理します。各組が同じ20種類の GPU を対象にします。最後にオブジェクトの一覧を照合し、1つの `ggml-hip.dll` にリンクします。中間成果物の保存期間は7日間です。
+各タグの `ggml-cuda` と `ggml-hip` のコンパイルをソースファイル単位で4分割し、それぞれ最大4台の Windows ランナーで処理します。ROCm は各組が同じ20種類の GPU を対象にします。最後にオブジェクトの一覧を照合し、バックエンドごとにリンクします。中間成果物の保存期間は7日間です。
 
-分割数を変更するときは、`.github/workflows/release.yml` の `rocm-objects` の `matrix.shard` と `scripts/rocm_objects.py` の `SHARDS` を合わせてください。CMake が生成する Ninja のコンパイル規則が変わった場合は、同スクリプトの `EDGE` と `tests/test_rocm_objects.py` を確認してください。
+分割数を変更するときは、`.github/workflows/release.yml` の `cuda-objects` と `rocm-objects` の `matrix.shard` と `scripts/gpu_objects.py` の `SHARDS` を合わせてください。CMake が生成する Ninja のコンパイル規則が変わった場合は、同スクリプトの `compile_edges` と `tests/test_gpu_objects.py` を確認してください。
 
 ## インストール
 
