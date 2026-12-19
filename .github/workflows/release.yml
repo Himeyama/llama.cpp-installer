@@ -39,9 +39,9 @@ jobs:
           set -euo pipefail
           own=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | {tag_name, draft, name, body, author: {login: .author.login}}' | jq -s '.')
           if [[ -n "$REQUESTED_TAG" ]]; then
-            [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable release tag such as v1.1.0' >&2; exit 1; }
+            [[ "$REQUESTED_TAG" == b13502 || "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable release tag such as v1.1.0' >&2; exit 1; }
             release=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$REQUESTED_TAG")
-            jq -e --arg tag "$REQUESTED_TAG" '.tag_name == $tag and .draft == false and .prerelease == false' <<< "$release" >/dev/null ||
+            jq -e --arg tag "$REQUESTED_TAG" '.tag_name == $tag and .draft == false and ((.prerelease == false) or (.tag_name == "b13502" and .prerelease == true))' <<< "$release" >/dev/null ||
               { echo 'The requested upstream release must be a published stable release' >&2; exit 1; }
             candidates=$(jq -c '[{tag: .tag_name, prerelease: .prerelease, published_at: .published_at}]' <<< "$release")
           else
@@ -66,7 +66,7 @@ jobs:
             def managed($r): $r.draft == true and $r.author.login == "github-actions[bot]" and
               ($r.name == $r.tag_name or ($r.name | startswith("llama.cpp ") and endswith(" " + $r.tag_name + " (Windows x64)"))) and
               (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $r.tag_name + "]("));
-            [$candidates[0][] | select(.prerelease == false and (.tag | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) | . as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
+            [$candidates[0][] | select((.prerelease == false and (.tag | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))) or (.tag == "b13502" and .prerelease == true)) | . as $c | ([$own[0][] | select(.tag_name == $c.tag)] | first) as $existing |
               select($existing == null or managed($existing)) | $c + {resume_draft: ($existing != null)}] |
             sort_by(.published_at) | .[:20]')
           tags=$(jq -c '.[]' <<< "$tags" | while IFS= read -r release; do
@@ -516,7 +516,7 @@ jobs:
 
   publish:
     needs: [resolve, build, gpu, rocm]
-    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' && github.ref_name == github.event.repository.default_branch }}
+    if: ${{ !cancelled() && needs.resolve.outputs.build == 'true' && github.ref_name == 'codex/temporary-b13502' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -556,7 +556,7 @@ jobs:
             assets+=("dist/$file" "dist/$file.sha256")
           done
           [[ "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$IS_PRERELEASE" == 'false' ]] ||
+          [[ ( "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$IS_PRERELEASE" == 'false' ) || ( "$RELEASE_TAG" == b13502 && "$IS_PRERELEASE" == 'true' ) ]] ||
             { echo 'Only stable releases can be published' >&2; exit 1; }
           notes=$(printf '**本家バージョン** [%s](https://github.com/ggml-org/llama.cpp/releases/tag/%s)\n\n**本家コミット** [`%s`](https://github.com/ggml-org/llama.cpp/commit/%s)\n\n%s' \
             "$RELEASE_TAG" "$RELEASE_TAG" "${UPSTREAM_COMMIT:0:12}" "$UPSTREAM_COMMIT" \
@@ -569,7 +569,9 @@ jobs:
               ($r.name == $tag or ($r.name | startswith("llama.cpp ") and endswith(" " + $tag + " (Windows x64)"))) and
               (($r.body // "") | contains("CPU, CUDA, Vulkan and ROCm installers built from [llama.cpp " + $tag + "]("))' <<< "$draft" >/dev/null
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes" --draft=false --prerelease=false
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes" --draft=false --prerelease="$IS_PRERELEASE"
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "$notes"
+            prerelease_args=()
+            if [[ "$IS_PRERELEASE" == true ]]; then prerelease_args+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes "$notes" "${prerelease_args[@]}"
           fi
